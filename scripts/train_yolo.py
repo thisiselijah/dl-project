@@ -1,15 +1,31 @@
 """Train a YOLO-Pose model on the MTDDH hip keypoint dataset.
 
-Examples:
-    # quick smoke test
-    python scripts/train_yolo.py --epochs 1 --fraction 0.1
+Workflow (local, run from the repo root):
+    1. Install dependencies:
+        uv sync
 
-    # full run on Colab, saving results to Google Drive
-    python scripts/train_yolo.py --data /content/mtddh/data.yaml \
-        --project /content/drive/MyDrive/dl-project/runs --name y11n_640
+    2. Put the dataset under data/ ({train,val,test}/{images,labels} + data.yaml).
+       data.yaml's `path:` resolves against the working directory, so set it to
+       `path: data` (or an absolute path) before training from the repo root.
 
-    # resume an interrupted run
-    python scripts/train_yolo.py --resume /content/drive/MyDrive/dl-project/runs/y11n_640/weights/last.pt
+    3. Quick smoke test (1 epoch, 10% of train set):
+        uv run python scripts/train_yolo.py --epochs 1 --fraction 0.1
+
+    4. Full run:
+        uv run python scripts/train_yolo.py --name y11n_640 --cache
+
+    5. Resume an interrupted run:
+        uv run python scripts/train_yolo.py --resume runs/pose/y11n_640/weights/last.pt
+
+    6. Copy the best weights for evaluation / demo:
+        cp runs/pose/y11n_640/weights/best.pt weights/
+
+Workflow (Colab):
+    Prefer notebook/train_yolo.ipynb: it mounts Drive, unzips the dataset to
+    /content/data, rewrites data.yaml's `path:` to an absolute path, and saves
+    runs to Drive. To use this script there instead, do the same data prep, then:
+        python scripts/train_yolo.py --data <DATA_YAML printed by the notebook> \
+            --project /content/drive/MyDrive/dl-project/runs --name y11n_640 --cache
 """
 
 import argparse
