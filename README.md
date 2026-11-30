@@ -25,96 +25,28 @@ MTDDH 小兒髖關節關鍵點偵測作業：輸入單張正位骨盆 X 光，�
 - 每張影像通常 4 行：左右各一個 `hip_pelvis`、一個 `hip_femour`
 - 切分：train 1041 / val 344 / test 347
 
+## Google Drive
 
-
-
-
-
-
-<center>--- 以下是 AI 產生 ---</center>
-
-## 開始步驟
-
-### 1. 建立環境
 ```bash
-# pyproject.toml 設定 requires-python = ">=3.12,<3.13"
-uv python pin 3.12
-rm -rf .venv
+MyDrive/
+└─ dl-project/
+   ├─ notebook/
+   │  └─ train_yolo.ipynb          ← open this in Colab
+   ├─ src/
+   │  └─ dl_project/
+   │     ├─ __init__.py            ← required, otherwise `import dl_project` fails
+   │     ├─ metrics.py
+   │     ├─ utils.py
+   │     └─ data.py
+   ├─ data/
+   │  └─ mtddh_xray_2d_course_60_20_20.zip   ← zip only, no need to unzip
+   └─ runs/                         ← created automatically by training, no need to make it
 ```
 
-`xtcocotools`（mmpose 依賴）需要編譯，WSL / Ubuntu 先安裝 C 編譯器：
-```bash
-sudo apt update && sudo apt install -y build-essential
-```
-
-講義用 `pip install --no-deps` 裝 mmpose，是為了避開 `chumpy` 等無法 build 的依賴。uv 的對應設定已寫在 `pyproject.toml`：
-```toml
-[tool.uv]
-exclude-dependencies = ["chumpy"]   # mmpose 依賴，評估用不到且無法 build
-
-[tool.uv.extra-build-dependencies]
-xtcocotools = ["numpy", "cython"]   # 套件 build 時需要但未宣告
-```
-
-clone 下來後直接同步即可（依賴已記錄在 `pyproject.toml` 與 `uv.lock`）：
-```bash
-uv sync
-uv run python -c "from mmpose.evaluation.functional import keypoint_nme; print('ok')"
-```
-
-從零開始則用 `uv add`：
-```bash
-uv add ultralytics "mmengine>=0.4.0,<1.0.0" "mmcv-lite>=2.0.0,<3.0.0" "mmpose==1.3.2"
-```
-
-### 2. 準備資料
-從上方連結下載，解壓到 `data/`：
-```
-data/
-├─ data.yaml
-├─ train/{images,labels}
-├─ val/{images,labels}
-└─ test/{images,labels}
-```
-
-> ⚠️ `data.yaml` 的 `path: .` 是相對於**執行指令的目錄**。若在 repo 根目錄執行，改成 `path: data`（或填絕對路徑）。
-
-### 3. 訓練 baseline
-```bash
-uv run yolo pose train data=data/data.yaml model=yolo11n-pose.pt \
-    imgsz=640 epochs=100 batch=16 project=runs name=baseline
-```
-- 預設 `fliplr=0.5` 可用：每個物件只含單側的點，`flip_idx: [0, 1]` 不需交換
-- 可調整的方向：更大模型（s/m）、更大 `imgsz`（關鍵點精度對解析度敏感）、`mosaic`、`degrees`、`hsv_*`（X 光為灰階，色彩增強意義不大）
-- 最佳權重：`runs/baseline/weights/best.pt`，記得複製到 `weights/`
-
-### 4. 評估
-- **Pose mAP50–95**：
-  ```bash
-  uv run yolo pose val data=data/data.yaml model=weights/best.pt split=test
-  ```
-- **NME / PCK@0.05**：寫腳本用 `mmpose.evaluation.functional` 的 `keypoint_pck_accuracy`、`keypoint_nme`
-  1. 對 test 影像推論，取得預測框與關鍵點
-  2. 將預測與 GT 物件配對（同類別 + 框中心最近，左右各一）
-  3. `pred`, `gt`: `(N, 2, 2)` 像素座標；`mask`: `v > 0`；`norm`: GT 框長邊（像素）
-  4. 未偵測到的 GT 物件要計入（例如給遠距離預測），不要直接跳過
-
-### 5. 錯誤分析
-- 依 NME 排序，挑誤差最大的幾張，把 GT（綠）與預測（紅）畫在影像上
-- 分 Dataset 1（RGB JPG）/ Dataset 2（灰階 PNG）、分關鍵點類型統計誤差
-
-## 繳交
-- `<學號>_<姓名>.zip` 上傳 Moodle，內含：
-  - 報告（PDF / Word）：模型選擇與理由、超參數（batch、lr、optimizer、loss、epochs）、前處理與資料增強、三項指標結果、錯誤分析
-  - 程式碼（`.py` / `.ipynb`）
-- 期末 Demo：助教會公布 GUI 程式與接口，需確認能讀取 `weights/` 中的權重並推論
-
-## Checklist
-- [ ] 環境建置（Python 3.12 + ultralytics + mmpose）
-- [ ] 資料清理、`data.yaml` 路徑確認
-- [ ] Baseline 訓練
-- [ ] 評估腳本（mAP50–95 / NME / PCK@0.05）
-- [ ] 調參 / 改進實驗
-- [ ] 錯誤分析圖
-- [ ] 報告
-- [ ] Demo GUI 測試
+## TODO
+1. 讀資料：影像和 label 轉成模型需要的輸入和訓練目標
+2. 模型：選定架構並實作
+3. 訓練：loss、optimizer、存權重，先用少量資料確認模型學得起來
+4. 評估：NME、PCK@0.05、Pose mAP50–95，和 YOLO 用同一套標準比較
+5. 推論：輸入一張圖，輸出關鍵點
+6. 實驗和報告：比較、消融實驗、錯誤分析
