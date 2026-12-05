@@ -19,9 +19,10 @@
 #                   such as PrimeHub /phfs (git and the dataloader break or crawl there)
 #                   (default: $HOME/dl-project)
 #   SAVE_DIR        persistent folder the run outputs (best.pt, last.pt, logs) are copied
-#                   to, also on failure (default: /phfs/runs if /phfs exists, otherwise
-#                   ./artifacts in the directory the script was started from). Keep it out
-#                   of PrimeHub's ./artifacts: job artifacts are capped at 100 MB.
+#                   to, also on failure. Default: <PrimeHub group volume>/runs, i.e. the
+#                   first writable folder under /project; otherwise ./artifacts in the
+#                   directory the script was started from. On PrimeHub avoid /phfs (large
+#                   files fail with I/O errors) and ./artifacts (job artifacts cap: 100 MB).
 #   PYTHON          python that has torch 2.3.0  (default: python3)
 #   DATA_GDRIVE_FOLDER  Google Drive folder holding the dataset zip (default: the course
 #                   dataset folder below; used when no other data source is given)
@@ -45,7 +46,10 @@ REPO_URL="${REPO_URL:-https://github.com/thisiselijah/dl-project.git}"
 BRANCH="${BRANCH:-master}"
 WORKDIR="${WORKDIR:-$HOME/dl-project}"
 if [ -z "${SAVE_DIR:-}" ]; then
-    if [ -d /phfs ] && [ -w /phfs ]; then SAVE_DIR=/phfs/runs; else SAVE_DIR="$START_DIR/artifacts"; fi
+    SAVE_DIR="$START_DIR/artifacts"
+    for g in /project/*/; do  # PrimeHub group volume (persistent, handles large files)
+        if [ -d "$g" ] && [ -w "$g" ]; then SAVE_DIR="${g%/}/runs"; break; fi
+    done
 fi
 PYTHON="${PYTHON:-python3}"
 NAME="${NAME:-fused_1024}"
