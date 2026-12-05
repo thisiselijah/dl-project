@@ -43,6 +43,51 @@ MyDrive/
    └─ runs/                         ← created automatically by training, no need to make it
 ```
 
+## 自建模型：FusedNet
+
+架構：ResNet50 → Tiny Transformer（C5）→ FPN → HeatmapHead，輸出 8 張 heatmap。
+
+### 遠端 GPU 機器（PrimeHub 等）一鍵訓練
+
+`scripts/run_remote.sh` 會依序：安裝 uv → clone repo → 建立環境（沿用系統的 PyTorch）→ 下載資料集 → 下載 ResNet50 ImageNet 權重 → 訓練 → 在 test 評估 → 把結果存到 `SAVE_DIR`。
+
+```bash
+curl -LO https://raw.githubusercontent.com/thisiselijah/dl-project/master/scripts/run_remote.sh
+
+# quick smoke test: 1 epoch on 16 images
+EPOCHS=1 TRAIN_ARGS="--limit 16" NAME=smoke bash run_remote.sh
+
+# full run (2 GPUs by default)
+NAME=fused_1024 bash run_remote.sh
+```
+
+- 不要在 `/phfs` 底下執行 clone，程式碼和資料預設放在 `$HOME/dl-project`。
+- 結果（`best.pt`、`last.pt`、`results.csv`、`train.log`、`test_metrics.txt`、`test_preds.csv`）預設存到 `/phfs/runs/<NAME>/`，不放在 PrimeHub 的 `./artifacts`（上限 100 MB）。
+- 同一個 `NAME` 再執行一次會從 `last.pt` 自動續訓。
+
+常用參數（環境變數）：
+
+| 變數 | 預設 | 說明 |
+|---|---|---|
+| `NAME` | `fused_1024` | 這次訓練的名稱 |
+| `GPUS` | `2` | GPU 數量 |
+| `EPOCHS` | `100` | |
+| `BATCH` | `8` | 總 batch size，平均分到每張 GPU |
+| `PRETRAINED` | `1` | `1` 用 ImageNet 權重，`0` 隨機初始化 |
+| `TRAIN_ARGS` | | 其他 `train.py` 參數，例如 `"--lr 3e-4 --sigma 3"` |
+| `SAVE_DIR` | `/phfs/runs` | 結果存放位置 |
+| `SKIP_TRAIN` | `0` | `1` 只評估既有的 `best.pt` |
+
+完整參數列表見 `scripts/run_remote.sh` 開頭的註解。
+
+### 本機
+
+```bash
+uv run python scripts/train.py --epochs 1 --limit 16 --name smoke     # smoke test
+uv run python scripts/train.py --name fused_1024                      # full run
+uv run python scripts/evaluate.py --weights runs/fused/fused_1024/best.pt --split test --save-csv preds.csv
+```
+
 ## TODO
 1. 讀資料：影像和 label 轉成模型需要的輸入和訓練目標
 2. 模型：選定架構並實作
