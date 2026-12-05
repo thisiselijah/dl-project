@@ -15,7 +15,12 @@
 # Settings (environment variables, all optional):
 #   REPO_URL        git repo to clone            (default: github.com/thisiselijah/dl-project)
 #   BRANCH          branch to check out          (default: master)
-#   WORKDIR         where to clone               (default: ./dl-project)
+#   WORKDIR         where to clone; keep it on local disk, not on a network/FUSE mount
+#                   such as PrimeHub /phfs (git and the dataloader break or crawl there)
+#                   (default: $HOME/dl-project)
+#   SAVE_DIR        persistent folder the run outputs are copied to, also on failure
+#                   (default: ./artifacts in the directory the script was started from,
+#                   which PrimeHub jobs collect as artifacts)
 #   PYTHON          python that has torch 2.3.0  (default: python3)
 #   DATA_GDRIVE_FOLDER  Google Drive folder holding the dataset zip (default: the course
 #                   dataset folder below; used when no other data source is given)
@@ -33,9 +38,12 @@
 #   VENV            virtualenv to create or reuse (default: ./.venv-train)
 set -euo pipefail
 
+START_DIR="$(pwd)"
+
 REPO_URL="${REPO_URL:-https://github.com/thisiselijah/dl-project.git}"
 BRANCH="${BRANCH:-master}"
-WORKDIR="${WORKDIR:-dl-project}"
+WORKDIR="${WORKDIR:-$HOME/dl-project}"
+SAVE_DIR="${SAVE_DIR:-$START_DIR/artifacts}"
 PYTHON="${PYTHON:-python3}"
 NAME="${NAME:-fused_1024}"
 GPUS="${GPUS:-2}"
@@ -51,7 +59,7 @@ step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 die() { printf '\033[1;31merror: %s\033[0m\n' "$*" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
-step "1/7 install uv"
+step "1/8 install uv"
 if ! command -v uv >/dev/null 2>&1; then
     curl -LsSf https://astral.sh/uv/install.sh | sh
     export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
@@ -59,7 +67,7 @@ fi
 uv --version
 
 # ---------------------------------------------------------------------------
-step "2/7 get the code"
+step "2/8 get the code"
 if [ -f scripts/train.py ] && [ -d src/dl_project ]; then
     echo "already inside the repo: $(pwd)"
 else
@@ -75,7 +83,7 @@ fi
 ROOT="$(pwd)"
 
 # ---------------------------------------------------------------------------
-step "3/7 python environment (reuse the system PyTorch)"
+step "3/8 python environment (reuse the system PyTorch)"
 command -v "$PYTHON" >/dev/null 2>&1 || die "$PYTHON not found; set PYTHON=/path/to/python3.11"
 "$PYTHON" -c "import sys; print('system python', sys.version.split()[0])"
 
@@ -117,7 +125,7 @@ for i in range(torch.cuda.device_count()):
 EOF
 
 # ---------------------------------------------------------------------------
-step "4/7 dataset"
+step "4/8 dataset"
 if [ -d data/train/images ] && [ -d data/val/images ] && [ -d data/test/images ]; then
     echo "data/ already present, skipping download"
 else
@@ -151,7 +159,7 @@ for s in train val test; do
 done
 
 # ---------------------------------------------------------------------------
-step "5/7 pretrained weights"
+step "5/8 pretrained weights"
 if [ "$PRETRAINED" = "1" ]; then
     "$PY" -c "from torchvision.models import resnet50, ResNet50_Weights; \
 resnet50(weights=ResNet50_Weights.IMAGENET1K_V2); print('ResNet50 ImageNet weights cached')"
@@ -163,8 +171,29 @@ fi
 
 # ---------------------------------------------------------------------------
 RUN_DIR="runs/fused/$NAME"
+SAVE_RUN="$SAVE_DIR/$NAME"
 export PYTHONUNBUFFERED=1
-step "6/7 train ($RUN_DIR)"
+
+save_outputs() {
+    # copy whatever exists so far (runs on success and on failure)
+    [ -d "$ROOT/$RUN_DIR" ] || return 0
+    mkdir -p "$SAVE_RUN"
+    for f in best.pt last.pt results.csv train.log test_metrics.txt test_preds.csv; do
+        [ -f "$ROOT/$RUN_DIR/$f" ] && cp -f "$ROOT/$RUN_DIR/$f" "$SAVE_RUN/" || true
+    done
+    echo "outputs copied to $SAVE_RUN"
+}
+trap save_outputs EXIT
+
+# a previous job saved last.pt but the local copy is gone: restore it to resume
+if [ ! -f "$RUN_DIR/last.pt" ] && [ -f "$SAVE_RUN/last.pt" ]; then
+    echo "restoring $SAVE_RUN/last.pt to resume"
+    mkdir -p "$RUN_DIR"
+    cp -f "$SAVE_RUN/last.pt" "$SAVE_RUN/results.csv" "$RUN_DIR/" 2>/dev/null || true
+    [ -f "$SAVE_RUN/best.pt" ] && cp -f "$SAVE_RUN/best.pt" "$RUN_DIR/"
+fi
+
+step "6/8 train ($RUN_DIR)"
 if [ "$SKIP_TRAIN" = "1" ]; then
     echo "SKIP_TRAIN=1"
 elif [ -f "$RUN_DIR/last.pt" ]; then
@@ -180,13 +209,15 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-step "7/7 evaluate on test"
+step "7/8 evaluate on test"
 [ -f "$RUN_DIR/best.pt" ] || die "$RUN_DIR/best.pt not found"
 "$PY" scripts/evaluate.py --weights "$RUN_DIR/best.pt" --split test \
     --workers "$WORKERS" --save-csv "$RUN_DIR/test_preds.csv" \
     2>&1 | tee "$RUN_DIR/test_metrics.txt"
 
-step "done"
-echo "weights : $ROOT/$RUN_DIR/best.pt"
-echo "log     : $ROOT/$RUN_DIR/results.csv"
-echo "metrics : $ROOT/$RUN_DIR/test_metrics.txt"
+step "8/8 save outputs"
+save_outputs
+trap - EXIT
+echo "weights : $SAVE_RUN/best.pt"
+echo "log     : $SAVE_RUN/results.csv"
+echo "metrics : $SAVE_RUN/test_metrics.txt"
