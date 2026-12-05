@@ -37,6 +37,12 @@
 #   PRETRAINED      1 = ImageNet ResNet50 weights, 0 = random init (default: 1)
 #   TRAIN_ARGS      extra arguments for scripts/train.py, e.g. "--lr 3e-4 --sigma 3"
 #   SKIP_TRAIN      1 = only evaluate an existing best.pt
+#   GDRIVE_TOKEN    rclone OAuth token JSON (from `rclone authorize "drive"` on your own
+#                   machine). When set, the outputs are also uploaded to Google Drive.
+#                   Treat it like a password: it grants access to your whole Drive.
+#   GDRIVE_FOLDER_ID  Drive folder to upload into; files go to <folder>/fused/<NAME>/
+#                   (default: the course runs folder 1B-r42FhPt0dAEoruK0fBNrUS6-Bebvhd)
+#   UPLOAD_LAST     1 = also upload last.pt (~330 MB, for resuming elsewhere) (default: 0)
 #   VENV            virtualenv to create or reuse (default: ./.venv-train)
 set -euo pipefail
 
@@ -60,6 +66,8 @@ WORKERS="${WORKERS:-4}"
 PRETRAINED="${PRETRAINED:-1}"
 TRAIN_ARGS="${TRAIN_ARGS:-}"
 SKIP_TRAIN="${SKIP_TRAIN:-0}"
+GDRIVE_FOLDER_ID="${GDRIVE_FOLDER_ID:-1B-r42FhPt0dAEoruK0fBNrUS6-Bebvhd}"
+UPLOAD_LAST="${UPLOAD_LAST:-0}"
 DATA_GDRIVE_FOLDER="${DATA_GDRIVE_FOLDER:-https://drive.google.com/drive/folders/1wzbiCS0dDGKhELRepNBNP5hFW2gwzm1I}"
 
 step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
@@ -189,6 +197,42 @@ save_outputs() {
         [ -f "$ROOT/$RUN_DIR/$f" ] && cp -f "$ROOT/$RUN_DIR/$f" "$SAVE_RUN/" || true
     done
     echo "outputs copied to $SAVE_RUN"
+    upload_gdrive || echo "warning: Google Drive upload failed (outputs are still in $SAVE_RUN)"
+}
+
+install_rclone() {
+    command -v rclone >/dev/null 2>&1 && return 0
+    local arch tmp
+    case "$(uname -m)" in
+        x86_64) arch=amd64 ;;
+        aarch64 | arm64) arch=arm64 ;;
+        *) echo "unsupported arch $(uname -m)"; return 1 ;;
+    esac
+    tmp="$(mktemp -d)"
+    curl -LsSf -o "$tmp/rclone.zip" "https://downloads.rclone.org/rclone-current-linux-$arch.zip"
+    "$PY" -m zipfile -e "$tmp/rclone.zip" "$tmp"
+    mkdir -p "$HOME/.local/bin"
+    install -m 755 "$tmp"/rclone-*/rclone "$HOME/.local/bin/rclone"
+    rm -rf "$tmp"
+    export PATH="$HOME/.local/bin:$PATH"
+}
+
+upload_gdrive() {
+    [ -n "${GDRIVE_TOKEN:-}" ] || return 0
+    echo "uploading to Google Drive folder $GDRIVE_FOLDER_ID: fused/$NAME/"
+    install_rclone
+    local files=(best.pt results.csv train.log test_metrics.txt test_preds.csv)
+    [ "$UPLOAD_LAST" = "1" ] && files+=(last.pt)
+    local filters=()
+    for f in "${files[@]}"; do filters+=(--include "/$f"); done
+    # remote "gdrive" configured only through environment variables (nothing written to disk)
+    RCLONE_CONFIG_GDRIVE_TYPE=drive \
+    RCLONE_CONFIG_GDRIVE_SCOPE=drive \
+    RCLONE_CONFIG_GDRIVE_TOKEN="$GDRIVE_TOKEN" \
+    RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID="$GDRIVE_FOLDER_ID" \
+        rclone copy "$ROOT/$RUN_DIR" "gdrive:fused/$NAME" "${filters[@]}" \
+        --stats 30s --stats-one-line
+    echo "uploaded to Google Drive: fused/$NAME/"
 }
 trap save_outputs EXIT
 
