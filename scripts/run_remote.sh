@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# One-shot setup + train + evaluate for FusedNet on a Linux GPU machine.
+#
+# Target environment: Python 3.11 with PyTorch 2.3.0 already installed (CUDA 11.x).
+# The script reuses that system PyTorch (a venv with --system-site-packages) and only
+# installs the small extra dependencies, so it never replaces the CUDA build of torch.
+#
+# Usage:
+#   curl -LO https://raw.githubusercontent.com/thisiselijah/dl-project/master/scripts/run_remote.sh
+#   bash run_remote.sh
+#
+#   # or from inside an existing clone
+#   DATA_ZIP=/path/to/mtddh_xray_2d_course_60_20_20.zip bash scripts/run_remote.sh
+#
+# Settings (environment variables, all optional):
+#   REPO_URL        git repo to clone            (default: github.com/thisiselijah/dl-project)
+#   BRANCH          branch to check out          (default: master)
+#   WORKDIR         where to clone               (default: ./dl-project)
+#   PYTHON          python that has torch 2.3.0  (default: python3)
+#   DATA_GDRIVE_FOLDER  Google Drive folder holding the dataset zip (default: the course
+#                   dataset folder below; used when no other data source is given)
+#   DATA_ZIP        local path to the dataset zip
+#   DATA_GDRIVE_ID  Google Drive file id of the zip (file must be shared "anyone with the link")
+#   DATA_URL        direct download URL of the zip
+#   NAME            run name                     (default: fused_1024)
+#   GPUS            number of GPUs               (default: 2)
+#   EPOCHS          (default: 100)
+#   BATCH           global batch size            (default: 8)
+#   WORKERS         dataloader workers per GPU   (default: 4)
+#   PRETRAINED      1 = ImageNet ResNet50 weights, 0 = random init (default: 1)
+#   TRAIN_ARGS      extra arguments for scripts/train.py, e.g. "--lr 3e-4 --sigma 3"
+#   SKIP_TRAIN      1 = only evaluate an existing best.pt
+#   VENV            virtualenv to create or reuse (default: ./.venv-train)
+set -euo pipefail
+
+REPO_URL="${REPO_URL:-https://github.com/thisiselijah/dl-project.git}"
+BRANCH="${BRANCH:-master}"
+WORKDIR="${WORKDIR:-dl-project}"
+PYTHON="${PYTHON:-python3}"
+NAME="${NAME:-fused_1024}"
+GPUS="${GPUS:-2}"
+EPOCHS="${EPOCHS:-100}"
+BATCH="${BATCH:-8}"
+WORKERS="${WORKERS:-4}"
+PRETRAINED="${PRETRAINED:-1}"
+TRAIN_ARGS="${TRAIN_ARGS:-}"
+SKIP_TRAIN="${SKIP_TRAIN:-0}"
+DATA_GDRIVE_FOLDER="${DATA_GDRIVE_FOLDER:-https://drive.google.com/drive/folders/1wzbiCS0dDGKhELRepNBNP5hFW2gwzm1I}"
+
+step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+die() { printf '\033[1;31merror: %s\033[0m\n' "$*" >&2; exit 1; }
+
+# ---------------------------------------------------------------------------
+step "1/7 install uv"
+if ! command -v uv >/dev/null 2>&1; then
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+    export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+fi
+uv --version
+
+# ---------------------------------------------------------------------------
+step "2/7 get the code"
+if [ -f scripts/train.py ] && [ -d src/dl_project ]; then
+    echo "already inside the repo: $(pwd)"
+else
+    if [ -d "$WORKDIR/.git" ]; then
+        git -C "$WORKDIR" fetch origin "$BRANCH"
+        git -C "$WORKDIR" checkout "$BRANCH"
+        git -C "$WORKDIR" pull --ff-only origin "$BRANCH"
+    else
+        git clone --branch "$BRANCH" "$REPO_URL" "$WORKDIR"
+    fi
+    cd "$WORKDIR"
+fi
+ROOT="$(pwd)"
+
+# ---------------------------------------------------------------------------
+step "3/7 python environment (reuse the system PyTorch)"
+command -v "$PYTHON" >/dev/null 2>&1 || die "$PYTHON not found; set PYTHON=/path/to/python3.11"
+"$PYTHON" -c "import sys; print('system python', sys.version.split()[0])"
+
+VENV="${VENV:-$ROOT/.venv-train}"
+if [ ! -x "$VENV/bin/python" ]; then
+    uv venv --python "$(command -v "$PYTHON")" --system-site-packages "$VENV"
+fi
+PY="$VENV/bin/python"
+
+if ! "$PY" -c "import torch" >/dev/null 2>&1; then
+    # no system torch: install 2.3.0 (cu118 build; runs on CUDA 11.x drivers >= 450.80)
+    echo "torch not found, installing torch 2.3.0 + torchvision 0.18.0 (cu118)"
+    uv pip install --python "$PY" "torch==2.3.0" "torchvision==0.18.0" \
+        --index-url https://download.pytorch.org/whl/cu118
+fi
+if ! "$PY" -c "import torchvision" >/dev/null 2>&1; then
+    TORCH_VER="$("$PY" -c 'import torch; print(torch.__version__.split("+")[0])')"
+    [ "$TORCH_VER" = "2.3.0" ] || die "torchvision missing; install the version matching torch $TORCH_VER"
+    uv pip install --python "$PY" --no-deps "torchvision==0.18.0" \
+        --index-url https://download.pytorch.org/whl/cu118
+fi
+
+# numpy<2: PyTorch 2.3 is built against NumPy 1.x
+uv pip install --python "$PY" "numpy<2" pillow scipy tqdm gdown \
+    cython json_tricks munkres xtcocotools \
+    "mmengine>=0.4.0,<1.0.0" "mmcv-lite>=2.0.0,<3.0.0"
+uv pip install --python "$PY" --no-deps "mmpose==1.3.2"
+
+"$PY" - <<'EOF'
+import sys, numpy, torch, torchvision
+from mmpose.evaluation.functional import keypoint_nme  # noqa: F401
+print(f"python {sys.version.split()[0]}  torch {torch.__version__}  "
+      f"torchvision {torchvision.__version__}  numpy {numpy.__version__}")
+print(f"CUDA available: {torch.cuda.is_available()}  "
+      f"GPUs: {torch.cuda.device_count()}  CUDA runtime: {torch.version.cuda}")
+for i in range(torch.cuda.device_count()):
+    p = torch.cuda.get_device_properties(i)
+    print(f"  cuda:{i} {p.name} {p.total_memory / 2**30:.1f} GB")
+EOF
+
+# ---------------------------------------------------------------------------
+step "4/7 dataset"
+if [ -d data/train/images ] && [ -d data/val/images ] && [ -d data/test/images ]; then
+    echo "data/ already present, skipping download"
+else
+    mkdir -p data
+    ZIP="data/mtddh.zip"
+    if [ -n "${DATA_ZIP:-}" ]; then
+        [ -f "$DATA_ZIP" ] || die "DATA_ZIP=$DATA_ZIP not found"
+        ZIP="$DATA_ZIP"
+    elif [ -n "${DATA_GDRIVE_ID:-}" ]; then
+        "$PY" -m gdown "$DATA_GDRIVE_ID" -O "$ZIP"
+    elif [ -n "${DATA_URL:-}" ]; then
+        curl -L --fail -o "$ZIP" "$DATA_URL"
+    else
+        echo "downloading the dataset folder: $DATA_GDRIVE_FOLDER"
+        rm -rf data/_gdrive
+        "$PY" -m gdown --folder "$DATA_GDRIVE_FOLDER" -O data/_gdrive
+        FOUND="$(find data/_gdrive -name '*.zip' | head -n 1)"
+        [ -n "$FOUND" ] || die "no .zip found in $DATA_GDRIVE_FOLDER"
+        mv "$FOUND" "$ZIP"
+        rm -rf data/_gdrive
+    fi
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -q -o "$ZIP" -d data
+    else
+        "$PY" -m zipfile -e "$ZIP" data
+    fi
+    [ "$ZIP" = "data/mtddh.zip" ] && rm -f "$ZIP"
+fi
+for s in train val test; do
+    printf '  %-5s %s images\n' "$s" "$(find "data/$s/images" -type f | wc -l)"
+done
+
+# ---------------------------------------------------------------------------
+step "5/7 pretrained weights"
+if [ "$PRETRAINED" = "1" ]; then
+    "$PY" -c "from torchvision.models import resnet50, ResNet50_Weights; \
+resnet50(weights=ResNet50_Weights.IMAGENET1K_V2); print('ResNet50 ImageNet weights cached')"
+    PRETRAIN_FLAG="--pretrained"
+else
+    echo "PRETRAINED=0: training from random init"
+    PRETRAIN_FLAG="--no-pretrained"
+fi
+
+# ---------------------------------------------------------------------------
+RUN_DIR="runs/fused/$NAME"
+export PYTHONUNBUFFERED=1
+step "6/7 train ($RUN_DIR)"
+if [ "$SKIP_TRAIN" = "1" ]; then
+    echo "SKIP_TRAIN=1"
+elif [ -f "$RUN_DIR/last.pt" ]; then
+    echo "found $RUN_DIR/last.pt, resuming"
+    "$PY" scripts/train.py --resume "$RUN_DIR/last.pt" --gpus "$GPUS" --workers "$WORKERS" \
+        2>&1 | tee -a "$RUN_DIR/train.log"
+else
+    mkdir -p "$RUN_DIR"
+    # shellcheck disable=SC2086
+    "$PY" scripts/train.py --name "$NAME" --gpus "$GPUS" --epochs "$EPOCHS" \
+        --batch "$BATCH" --workers "$WORKERS" $PRETRAIN_FLAG $TRAIN_ARGS \
+        2>&1 | tee "$RUN_DIR/train.log"
+fi
+
+# ---------------------------------------------------------------------------
+step "7/7 evaluate on test"
+[ -f "$RUN_DIR/best.pt" ] || die "$RUN_DIR/best.pt not found"
+"$PY" scripts/evaluate.py --weights "$RUN_DIR/best.pt" --split test \
+    --workers "$WORKERS" --save-csv "$RUN_DIR/test_preds.csv" \
+    2>&1 | tee "$RUN_DIR/test_metrics.txt"
+
+step "done"
+echo "weights : $ROOT/$RUN_DIR/best.pt"
+echo "log     : $ROOT/$RUN_DIR/results.csv"
+echo "metrics : $ROOT/$RUN_DIR/test_metrics.txt"
