@@ -38,8 +38,10 @@ class MTDDH_Dataset(Dataset):
 
         order = []
         for c in (0, 1):
-            idx = np.where(cls == c)[0]
-            idx = idx[np.argsort(box[idx, 0])]
+            idx = np.where(cls == c)[
+                0
+            ]  # indices of objects whose class is c 
+            idx = idx[np.argsort(box[idx, 0])]  # sort them by box cx (left to right in the image)
             order.extend(idx)
 
         kpts8 = kpts[order].reshape(8, 2)
@@ -71,6 +73,8 @@ class MTDDH_Dataset(Dataset):
                 "scale": scale,
                 "pad": torch.tensor([pad_x, pad_y]),
                 "boxes": torch.from_numpy(boxes).float(),  # (4, 4) original pixels
-                "kpts_orig": torch.from_numpy(kpts8).float(),  # (8, 2) original pixels, handy for evaluation
+                "kpts_orig": torch.from_numpy(
+                    kpts8
+                ).float(),  # (8, 2) original pixels, handy for evaluation
             },
         }
