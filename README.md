@@ -62,7 +62,7 @@ NAME=fused_1024 bash run_remote.sh
 ```
 
 - 不要在 `/phfs` 底下執行 clone，程式碼和資料預設放在 `$HOME/dl-project`。
-- 結果（`best.pt`、`last.pt`、`results.csv`、`train.log`、`test_metrics.txt`、`test_preds.csv`）預設存到 `/phfs/runs/<NAME>/`，不放在 PrimeHub 的 `./artifacts`（上限 100 MB）。
+- 結果（`best.pt`、`last.pt`、`results.csv`、`train.log`、`test_metrics.txt`、`test_preds.csv`）預設存到 PrimeHub 群組空間 `/project/<group>/runs/<NAME>/`（也就是 `/home/jovyan/<group>/runs/<NAME>/`）。不要存到 `/phfs`（大檔案會 I/O error）或 `./artifacts`（上限 100 MB）。
 - 同一個 `NAME` 再執行一次會從 `last.pt` 自動續訓。
 
 常用參數（環境變數）：
@@ -75,7 +75,7 @@ NAME=fused_1024 bash run_remote.sh
 | `BATCH` | `8` | 總 batch size，平均分到每張 GPU |
 | `PRETRAINED` | `1` | `1` 用 ImageNet 權重，`0` 隨機初始化 |
 | `TRAIN_ARGS` | | 其他 `train.py` 參數，例如 `"--lr 3e-4 --sigma 3"` |
-| `SAVE_DIR` | `/phfs/runs` | 結果存放位置 |
+| `SAVE_DIR` | `/project/<group>/runs` | 結果存放位置 |
 | `SKIP_TRAIN` | `0` | `1` 只評估既有的 `best.pt` |
 
 完整參數列表見 `scripts/run_remote.sh` 開頭的註解。
