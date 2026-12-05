@@ -80,6 +80,19 @@ NAME=fused_1024 bash run_remote.sh
 
 完整參數列表見 `scripts/run_remote.sh` 開頭的註解。
 
+#### 上傳結果到 Google Drive（選用）
+
+1. 在自己的電腦取得 token（只做一次）：`brew install rclone`，再執行 `rclone authorize "drive"`，瀏覽器登入同意後，複製終端機印出的 JSON。
+2. 執行時加上 `GDRIVE_TOKEN`，結果會上傳到 Drive 的 `dl-project/runs/fused/<NAME>/`：
+
+```bash
+GDRIVE_TOKEN='{"access_token":"...","token_type":"Bearer","refresh_token":"...","expiry":"..."}' \
+NAME=fused_1024 bash run_remote.sh
+```
+
+- 預設上傳 `best.pt` 和 log；`UPLOAD_LAST=1` 會連 `last.pt`（約 330 MB）一起上傳。
+- token 等同整個 Google Drive 的讀寫權限，不要 commit 或貼到公開的地方；用完可在 Google 帳戶「安全性 → 第三方存取權」撤銷。
+
 ### 本機
 
 ```bash
