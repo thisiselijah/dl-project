@@ -50,15 +50,17 @@ def pick_device(device=None):
     return torch.device("cpu")
 
 
-def autocast(device, enabled):
-    """fp16 autocast on CUDA; a no-op elsewhere (older torch rejects autocast on MPS)."""
+def autocast(device, enabled, dtype=torch.float16):
+    """Mixed precision on CUDA; a no-op elsewhere (older torch rejects autocast on MPS)."""
     if enabled and device.type == "cuda":
-        return torch.autocast("cuda", dtype=torch.float16)
+        return torch.autocast("cuda", dtype=dtype)
     return contextlib.nullcontext()
 
 
 @torch.no_grad()
-def predict(model, loader, codec, device, amp=True, progress=True):
+def predict(
+    model, loader, codec, device, amp=True, progress=True, amp_dtype=torch.float16
+):
     """Run the model over a loader and return predictions in original-image pixels.
 
     Returns a dict of numpy arrays:
@@ -74,7 +76,7 @@ def predict(model, loader, codec, device, amp=True, progress=True):
         loader, desc="eval", disable=not progress, leave=False, ncols=100
     ):
         images = batch["image"].to(device, non_blocking=True)
-        with autocast(device, use_amp):
+        with autocast(device, use_amp, amp_dtype):
             heatmaps = model(images)
         heatmaps = heatmaps.float().cpu()
 
