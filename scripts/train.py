@@ -87,7 +87,21 @@ def parse_args():
     )
     p.add_argument("--weight-decay", type=float, default=1e-4)
     p.add_argument("--warmup-epochs", type=int, default=3)
-    p.add_argument("--no-amp", action="store_true")
+    p.add_argument(
+        "--amp",
+        default="auto",
+        choices=["auto", "fp16", "bf16", "off"],
+        help="mixed precision on CUDA; auto = bf16 if the GPU supports it, else fp16",
+    )
+    p.add_argument(
+        "--clip-grad", type=float, default=1.0, help="max grad norm (0 = no clipping)"
+    )
+    p.add_argument(
+        "--max-bad-steps",
+        type=int,
+        default=50,
+        help="stop after this many consecutive steps with NaN/inf loss or gradients",
+    )
     p.add_argument("--no-syncbn", action="store_true", help="keep per-GPU BatchNorm")
     p.add_argument("--seed", type=int, default=0)
     # runtime
@@ -161,39 +175,102 @@ def build_scheduler(optimizer, args, iters_per_epoch):
     return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
 
+class ActivationMonitor:
+    """Keeps the max |output| of each top-level module, to locate where NaN/inf start."""
+
+    def __init__(self, model, names=("backbone", "transformer", "fpn", "head")):
+        self.stats = {}
+        for name in names:
+            getattr(model, name).register_forward_hook(self._hook(name))
+
+    def _hook(self, name):
+        def fn(module, inputs, output):
+            outs = output if isinstance(output, (list, tuple)) else [output]
+            self.stats[name] = torch.stack(
+                [o.detach().abs().amax().float() for o in outs]
+            ).max()
+
+        return fn
+
+    def report(self):
+        return "  ".join(f"{k} {v.item():.3g}" for k, v in self.stats.items())
+
+
+def nonfinite_params(model):
+    return [n for n, p in model.named_parameters() if not torch.isfinite(p).all()]
+
+
 def heatmap_loss(pred, target, weight):
     """Weighted MSE: (B, K, H, W) vs (B, K, H, W), weight (B, K)."""
     return (((pred.float() - target) ** 2).mean(dim=(2, 3)) * weight).mean()
 
 
 def train_one_epoch(
-    model, loader, codec, optimizer, scheduler, scaler, device, use_amp, pbar_desc,
-    is_main, ddp,
+    model, raw_model, loader, codec, optimizer, scheduler, scaler, device, amp,
+    args, monitor, pbar_desc, is_main, ddp,
 ):  # fmt: skip
+    """Returns (mean loss over finite steps, number of skipped steps)."""
+    use_amp, amp_dtype = amp
     model.train()
-    loss_sum, n = 0.0, 0
-    pbar = tqdm(loader, desc=pbar_desc, disable=not is_main, leave=False, ncols=100)
+    params = [p for p in raw_model.parameters() if p.requires_grad]
+    max_norm = args.clip_grad if args.clip_grad > 0 else float("inf")
+    loss_sum, n, skipped, consecutive = 0.0, 0, 0, 0
+    pbar = tqdm(loader, desc=pbar_desc, disable=not is_main, leave=False, ncols=110)
     for batch in pbar:
         images = batch["image"].to(device, non_blocking=True)
         targets = [codec.encode(k, v) for k, v in zip(batch["kpts"], batch["vis"])]
         tgt = torch.stack([t for t, _ in targets]).to(device, non_blocking=True)
         w = torch.stack([w for _, w in targets]).to(device, non_blocking=True)
 
-        with autocast(device, use_amp):
+        with autocast(device, use_amp, amp_dtype):
             out = model(images)
         loss = heatmap_loss(out, tgt, w)
 
         optimizer.zero_grad(set_to_none=True)
         scaler.scale(loss).backward()
-        scaler.step(optimizer)
-        scaler.update()
+        scaler.unscale_(optimizer)  # no-op when the scaler is disabled
+        gnorm = torch.nn.utils.clip_grad_norm_(params, max_norm)
+        # grads are all-reduced by DDP, so every rank takes the same decision
+        ok = bool(torch.isfinite(gnorm))
+        if scaler.is_enabled():
+            scaler.step(optimizer)  # skips the update itself on inf/NaN grads
+            scaler.update()
+        elif ok:
+            optimizer.step()
         scheduler.step()
 
         loss_val = loss.item()
-        loss_sum += loss_val * len(images)
-        n += len(images)
         lr = max(g["lr"] for g in optimizer.param_groups)
-        pbar.set_postfix(loss=f"{loss_val:.6f}", lr=f"{lr:.2e}")
+        if ok and math.isfinite(loss_val):
+            consecutive = 0
+            loss_sum += loss_val * len(images)
+            n += len(images)
+        else:
+            skipped += 1
+            consecutive += 1
+            # an occasional fp16 overflow is normal (the scaler lowers its scale);
+            # report NaN losses and runs of bad steps
+            if is_main and (not math.isfinite(loss_val) or consecutive in (5, 20)):
+                bad = nonfinite_params(raw_model)
+                tqdm.write(
+                    f"[bad step] loss {loss_val:.4g}  grad_norm {gnorm.item():.4g}  "
+                    f"scale {scaler.get_scale() if scaler.is_enabled() else '-'}  "
+                    f"lr {lr:.2e}  consecutive {consecutive}\n"
+                    f"           max|act|: {monitor.report()}\n"
+                    f"           non-finite params: {len(bad)} {bad[:3]}"
+                )
+            if consecutive >= args.max_bad_steps:
+                raise FloatingPointError(
+                    f"{consecutive} consecutive steps with NaN/inf loss or gradients. "
+                    "Try a lower --lr, --amp bf16 (if supported) or --amp off, "
+                    "and resume from best.pt/last.pt."
+                )
+        pbar.set_postfix(
+            loss=f"{loss_val:.6f}",
+            lr=f"{lr:.2e}",
+            gn=f"{gnorm.item():.2g}",
+            skip=skipped,
+        )
 
     totals = torch.tensor([loss_sum, n], dtype=torch.float64)
     if ddp:
@@ -201,7 +278,8 @@ def train_one_epoch(
         comm_device = device if device.type == "cuda" else torch.device("cpu")
         totals = totals.to(comm_device)
         dist.all_reduce(totals)
-    return (totals[0] / totals[1].clamp(min=1)).item()
+    mean = (totals[0] / totals[1]).item() if totals[1] > 0 else float("nan")
+    return mean, skipped
 
 
 # ----------------------
@@ -221,7 +299,13 @@ def worker(rank, world_size, args, port):
     else:
         device = pick_device(args.device)
     is_main = rank == 0
-    use_amp = (not args.no_amp) and device.type == "cuda"
+    use_amp = args.amp != "off" and device.type == "cuda"
+    amp_dtype = torch.float16
+    if use_amp and (
+        args.amp == "bf16" or (args.amp == "auto" and torch.cuda.is_bf16_supported())
+    ):
+        amp_dtype = torch.bfloat16
+    amp = (use_amp, amp_dtype)
     set_seed(args.seed + rank)
 
     ckpt = None
@@ -231,7 +315,9 @@ def worker(rank, world_size, args, port):
     save_dir = Path(args.project) / args.name
     if is_main:
         save_dir.mkdir(parents=True, exist_ok=True)
-        print(f"device: {device}  world_size: {world_size}  amp: {use_amp}")
+        amp_name = str(amp_dtype).split(".")[-1] if use_amp else "off"
+        gpu = torch.cuda.get_device_name(device) if device.type == "cuda" else ""
+        print(f"device: {device} {gpu}  world_size: {world_size}  amp: {amp_name}")
         print(f"save_dir: {save_dir}")
 
     # data
@@ -295,13 +381,16 @@ def worker(rank, world_size, args, port):
 
     optimizer = build_optimizer(raw_model, args)
     scheduler = build_scheduler(optimizer, args, len(train_loader))
-    scaler = make_grad_scaler(use_amp)
+    # loss scaling is only needed for fp16 (bf16 has the fp32 exponent range)
+    scaler = make_grad_scaler(use_amp and amp_dtype == torch.float16)
+    monitor = ActivationMonitor(raw_model)
 
     start_epoch, best_nme = 0, float("inf")
     if ckpt is not None:
         optimizer.load_state_dict(ckpt["optimizer"])
         scheduler.load_state_dict(ckpt["scheduler"])
-        scaler.load_state_dict(ckpt["scaler"])
+        if scaler.is_enabled() and ckpt.get("scaler"):
+            scaler.load_state_dict(ckpt["scaler"])
         start_epoch, best_nme = ckpt["epoch"] + 1, ckpt["best_nme"]
         if is_main:
             print(
@@ -312,7 +401,7 @@ def worker(rank, world_size, args, port):
     if is_main and ckpt is None:
         with open(log_path, "w", newline="") as f:
             csv.writer(f).writerow(
-                ["epoch", "lr", "train_loss", "val_loss", "val_nme", "val_pck05", "time_s"]
+                ["epoch", "lr", "train_loss", "skipped", "val_loss", "val_nme", "val_pck05", "time_s"]
             )  # fmt: skip
 
     epoch_bar = tqdm(
@@ -328,14 +417,21 @@ def worker(rank, world_size, args, port):
         if train_sampler is not None:
             train_sampler.set_epoch(epoch)
 
-        train_loss = train_one_epoch(
-            model, train_loader, codec, optimizer, scheduler, scaler, device,
-            use_amp, f"train {epoch + 1}/{args.epochs}", is_main, ddp,
+        train_loss, skipped = train_one_epoch(
+            model, raw_model, train_loader, codec, optimizer, scheduler, scaler,
+            device, amp, args, monitor, f"train {epoch + 1}/{args.epochs}",
+            is_main, ddp,
         )  # fmt: skip
 
         if is_main:
             res = predict(
-                raw_model, val_loader, codec, device, amp=use_amp, progress=True
+                raw_model,
+                val_loader,
+                codec,
+                device,
+                amp=use_amp,
+                progress=True,
+                amp_dtype=amp_dtype,
             )
             m = compute_metrics(res)
             dt = time.time() - t0
@@ -345,14 +441,14 @@ def worker(rank, world_size, args, port):
 
             tqdm.write(
                 f"epoch {epoch + 1:3d}/{args.epochs}  lr {lr:.2e}  "
-                f"train {train_loss:.6f}  val {m['loss']:.6f}  "
+                f"train {train_loss:.6f}  skip {skipped}  val {m['loss']:.6f}  "
                 f"NME {m['nme']:.4f}  PCK {m['pck05']:.4f}  {dt:.0f}s"
                 f"{'  *best*' if is_best else ''}"
             )
             epoch_bar.set_postfix(best_nme=f"{best_nme:.4f}")
             with open(log_path, "a", newline="") as f:
                 csv.writer(f).writerow(
-                    [epoch + 1, f"{lr:.3e}", f"{train_loss:.6f}", f"{m['loss']:.6f}",
+                    [epoch + 1, f"{lr:.3e}", f"{train_loss:.6f}", skipped, f"{m['loss']:.6f}",
                      f"{m['nme']:.5f}", f"{m['pck05']:.5f}", f"{dt:.1f}"]
                 )  # fmt: skip
 
@@ -389,6 +485,9 @@ def main():
         # restore the run's settings; keep runtime options from the command line
         saved = torch.load(args.resume, map_location="cpu", weights_only=False)["args"]
         saved.setdefault("pretrained", not saved.get("no_pretrained", False))
+        saved.setdefault("amp", "off" if saved.get("no_amp") else "auto")
+        saved.setdefault("clip_grad", 1.0)
+        saved.setdefault("max_bad_steps", 50)
         runtime = {k: getattr(args, k) for k in ("gpus", "workers", "device", "resume")}
         args = argparse.Namespace(**{**saved, **runtime})
 
