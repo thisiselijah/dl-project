@@ -4,3 +4,4 @@ weights/
 runs/
 __pycache__/
 .DS_Store
+.venv-train/
