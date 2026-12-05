@@ -36,6 +36,8 @@
 #   TRAIN_ARGS      extra arguments for scripts/train.py, e.g. "--lr 3e-4 --sigma 3"
 #   SKIP_TRAIN      1 = only evaluate an existing best.pt
 #   VENV            virtualenv to create or reuse (default: ./.venv-train)
+#   WEIGHTS_DIR     folder with resnet50-11ad3fa6.pth (ImageNet weights) to copy from
+#                   instead of downloading (default: /phfs/weights)
 set -euo pipefail
 
 START_DIR="$(pwd)"
@@ -44,6 +46,7 @@ REPO_URL="${REPO_URL:-https://github.com/thisiselijah/dl-project.git}"
 BRANCH="${BRANCH:-master}"
 WORKDIR="${WORKDIR:-$HOME/dl-project}"
 SAVE_DIR="${SAVE_DIR:-$START_DIR/artifacts}"
+WEIGHTS_DIR="${WEIGHTS_DIR:-/phfs/weights}"
 PYTHON="${PYTHON:-python3}"
 NAME="${NAME:-fused_1024}"
 GPUS="${GPUS:-2}"
@@ -161,8 +164,21 @@ done
 # ---------------------------------------------------------------------------
 step "5/8 pretrained weights"
 if [ "$PRETRAINED" = "1" ]; then
+    # torchvision looks for the file in <torch hub dir>/checkpoints
+    W_FILE="resnet50-11ad3fa6.pth"
+    HUB_CKPT="$("$PY" -c 'import torch; print(torch.hub.get_dir())')/checkpoints"
+    mkdir -p "$HUB_CKPT"
+    if [ -f "$HUB_CKPT/$W_FILE" ]; then
+        echo "already cached: $HUB_CKPT/$W_FILE"
+    elif [ -f "$WEIGHTS_DIR/$W_FILE" ]; then
+        echo "copying $WEIGHTS_DIR/$W_FILE"
+        cp -f "$WEIGHTS_DIR/$W_FILE" "$HUB_CKPT/"
+    else
+        echo "not in $WEIGHTS_DIR, downloading"
+    fi
+    # loads the cached file (checks its hash) or downloads it
     "$PY" -c "from torchvision.models import resnet50, ResNet50_Weights; \
-resnet50(weights=ResNet50_Weights.IMAGENET1K_V2); print('ResNet50 ImageNet weights cached')"
+resnet50(weights=ResNet50_Weights.IMAGENET1K_V2); print('ResNet50 ImageNet weights ready')"
     PRETRAIN_FLAG="--pretrained"
 else
     echo "PRETRAINED=0: training from random init"
