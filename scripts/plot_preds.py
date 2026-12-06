@@ -3,7 +3,7 @@
 Reads the per-keypoint CSV written by `evaluate.py --save-csv` and writes two grids:
     <prefix>_grid.jpg   the first N images (sorted by name), a typical sample
     <prefix>_worst.jpg  the N images with the highest mean NME, for error analysis
-GT = green, prediction = red, a yellow line joins each pair. Each tile is titled with
+GT = green, prediction = red, a yellow line joins each pair (legend on top). Each tile is titled with
 the image name and its mean NME.
 
 Usage (from the repo root):
@@ -19,6 +19,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 TILE_W, TILE_H, BAR = 640, 480, 28
+LEGEND_H = 44
+GT_COLOR, PRED_COLOR, LINK_COLOR = (0, 255, 0), (255, 40, 40), (255, 220, 0)
 
 
 def load(csv_path):
@@ -44,9 +46,9 @@ def draw_tile(path, rows, font):
     w = max(2, r // 2)
     for row in rows:
         gx, gy, px, py = (float(row[k]) for k in ("gt_x", "gt_y", "pred_x", "pred_y"))
-        d.line([gx, gy, px, py], fill=(255, 220, 0), width=w)
-        d.ellipse([gx - r, gy - r, gx + r, gy + r], outline=(0, 255, 0), width=w)
-        d.ellipse([px - r, py - r, px + r, py + r], outline=(255, 40, 40), width=w)
+        d.line([gx, gy, px, py], fill=LINK_COLOR, width=w)
+        d.ellipse([gx - r, gy - r, gx + r, gy + r], outline=GT_COLOR, width=w)
+        d.ellipse([px - r, py - r, px + r, py + r], outline=PRED_COLOR, width=w)
 
     # letterbox into a fixed tile, with a title bar on top
     s = min(TILE_W / im.width, (TILE_H - BAR) / im.height)
@@ -60,6 +62,25 @@ def draw_tile(path, rows, font):
     return tile
 
 
+def draw_legend(d, x, y, font):
+    """GT / prediction / error markers, drawn in a strip above the tiles."""
+    r = 9
+    for color, text, kind in (
+        (GT_COLOR, "GT (ground truth)", "circle"),
+        (PRED_COLOR, "Pred (FusedNet)", "circle"),
+        (LINK_COLOR, "error (GT -> Pred)", "line"),
+    ):
+        cy = y + LEGEND_H // 2
+        if kind == "circle":
+            d.ellipse([x, cy - r, x + 2 * r, cy + r], outline=color, width=3)
+            x += 2 * r + 8
+        else:
+            d.line([x, cy, x + 30, cy], fill=color, width=3)
+            x += 38
+        d.text((x, cy - 11), text, fill=(255, 255, 255), font=font)
+        x += d.textlength(text, font=font) + 40
+
+
 def save_grid(names, rows, data_dir, split, out, cols, font):
     tiles = []
     for n in names:
@@ -71,9 +92,10 @@ def save_grid(names, rows, data_dir, split, out, cols, font):
     if not tiles:
         return
     nrows = (len(tiles) + cols - 1) // cols
-    grid = Image.new("RGB", (cols * TILE_W, nrows * TILE_H), (20, 20, 20))
+    grid = Image.new("RGB", (cols * TILE_W, LEGEND_H + nrows * TILE_H), (20, 20, 20))
+    draw_legend(ImageDraw.Draw(grid), 12, 0, font)
     for i, t in enumerate(tiles):
-        grid.paste(t, ((i % cols) * TILE_W, (i // cols) * TILE_H))
+        grid.paste(t, ((i % cols) * TILE_W, LEGEND_H + (i // cols) * TILE_H))
     grid.save(out, quality=90)
     print(f"saved {out}")
 
