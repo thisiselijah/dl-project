@@ -44,6 +44,13 @@
 #                   (default: the course runs folder 1B-r42FhPt0dAEoruK0fBNrUS6-Bebvhd)
 #   UPLOAD_LAST     1 = also upload last.pt (~330 MB, for resuming elsewhere) (default: 0)
 #   VENV            virtualenv to create or reuse (default: ./.venv-train)
+#   STAGE1          name of a finished stage-1 run: train the stage-2 patch refiner
+#                   (scripts/train_refine.py) for it instead, and evaluate both stages.
+#                   Its best.pt is read from $SAVE_DIR/$STAGE1/, else downloaded from
+#                   Google Drive fused/$STAGE1/ (needs GDRIVE_TOKEN). TRAIN_ARGS then go
+#                   to train_refine.py, e.g. "--jitter 6"
+#   STAGE1_WEIGHTS  explicit path to the stage-1 best.pt (overrides the lookup above)
+#   EVAL_ARGS       extra arguments for scripts/evaluate.py, e.g. "--refine-flip"
 set -euo pipefail
 
 START_DIR="$(pwd)"
@@ -65,6 +72,9 @@ BATCH="${BATCH:-8}"
 WORKERS="${WORKERS:-4}"
 PRETRAINED="${PRETRAINED:-1}"
 TRAIN_ARGS="${TRAIN_ARGS:-}"
+STAGE1="${STAGE1:-}"
+STAGE1_WEIGHTS="${STAGE1_WEIGHTS:-}"
+EVAL_ARGS="${EVAL_ARGS:-}"
 SKIP_TRAIN="${SKIP_TRAIN:-0}"
 GDRIVE_FOLDER_ID="${GDRIVE_FOLDER_ID:-1B-r42FhPt0dAEoruK0fBNrUS6-Bebvhd}"
 UPLOAD_LAST="${UPLOAD_LAST:-0}"
@@ -253,9 +263,37 @@ if [ ! -f "$RUN_DIR/last.pt" ] && [ -f "$SAVE_RUN/last.pt" ]; then
     [ -f "$SAVE_RUN/best.pt" ] && cp -f "$SAVE_RUN/best.pt" "$RUN_DIR/"
 fi
 
+fetch_stage1() {
+    # -> STAGE1_WEIGHTS: local copy of the stage-1 best.pt
+    [ -n "$STAGE1_WEIGHTS" ] && { [ -f "$STAGE1_WEIGHTS" ] || die "STAGE1_WEIGHTS=$STAGE1_WEIGHTS not found"; return 0; }
+    STAGE1_WEIGHTS="$SAVE_DIR/$STAGE1/best.pt"
+    [ -f "$STAGE1_WEIGHTS" ] && return 0
+    [ -n "${GDRIVE_TOKEN:-}" ] || die "$STAGE1_WEIGHTS not found (set STAGE1_WEIGHTS or GDRIVE_TOKEN)"
+    install_rclone
+    STAGE1_WEIGHTS="$ROOT/runs/fused/$STAGE1/best.pt"
+    echo "downloading fused/$STAGE1/best.pt from Google Drive"
+    RCLONE_CONFIG_GDRIVE_TYPE=drive \
+    RCLONE_CONFIG_GDRIVE_SCOPE=drive \
+    RCLONE_CONFIG_GDRIVE_TOKEN="$GDRIVE_TOKEN" \
+    RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID="$GDRIVE_FOLDER_ID" \
+        rclone copyto "gdrive:fused/$STAGE1/best.pt" "$STAGE1_WEIGHTS"
+    [ -f "$STAGE1_WEIGHTS" ] || die "could not get the stage-1 weights for $STAGE1"
+}
+
 step "6/8 train ($RUN_DIR)"
+if [ -n "$STAGE1" ]; then
+    fetch_stage1
+    echo "stage 1: $STAGE1_WEIGHTS"
+fi
 if [ "$SKIP_TRAIN" = "1" ]; then
     echo "SKIP_TRAIN=1"
+elif [ -n "$STAGE1" ]; then
+    # stage-2 refiner: single GPU, short epochs, no resume (restarts from scratch)
+    mkdir -p "$RUN_DIR"
+    # shellcheck disable=SC2086
+    "$PY" scripts/train_refine.py --stage1 "$STAGE1_WEIGHTS" --name "$NAME" \
+        --epochs "$EPOCHS" --batch "$BATCH" --workers "$WORKERS" $PRETRAIN_FLAG $TRAIN_ARGS \
+        2>&1 | tee "$RUN_DIR/train.log"
 elif [ -f "$RUN_DIR/last.pt" ]; then
     echo "found $RUN_DIR/last.pt, resuming"
     "$PY" scripts/train.py --resume "$RUN_DIR/last.pt" --gpus "$GPUS" --workers "$WORKERS" \
@@ -271,8 +309,14 @@ fi
 # ---------------------------------------------------------------------------
 step "7/8 evaluate on test"
 [ -f "$RUN_DIR/best.pt" ] || die "$RUN_DIR/best.pt not found"
-"$PY" scripts/evaluate.py --weights "$RUN_DIR/best.pt" --split test \
-    --workers "$WORKERS" --save-csv "$RUN_DIR/test_preds.csv" \
+if [ -n "$STAGE1" ]; then
+    EVAL_WEIGHTS=(--weights "$STAGE1_WEIGHTS" --refiner "$RUN_DIR/best.pt")
+else
+    EVAL_WEIGHTS=(--weights "$RUN_DIR/best.pt")
+fi
+# shellcheck disable=SC2086
+"$PY" scripts/evaluate.py "${EVAL_WEIGHTS[@]}" --split test \
+    --workers "$WORKERS" --save-csv "$RUN_DIR/test_preds.csv" $EVAL_ARGS \
     2>&1 | tee "$RUN_DIR/test_metrics.txt"
 
 # plots are nice to have: a failure here must not lose the run

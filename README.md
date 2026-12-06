@@ -102,6 +102,8 @@ NAME=fused_1024 bash run_remote.sh
 | `TRAIN_ARGS` |                         | 其他 `train.py` 參數，例如 `"--lr 3e-4 --sigma 3"` |
 | `SAVE_DIR`   | `/project/<group>/runs` | 結果存放位置                                       |
 | `SKIP_TRAIN` | `0`                     | `1` 只評估既有的 `best.pt`                         |
+| `STAGE1`     |                         | 已完成的第 1 階段 run 名稱；設定後改成訓練第 2 階段的 refiner |
+| `EVAL_ARGS`  |                         | 其他 `evaluate.py` 參數，例如 `"--refine-flip"`    |
 
 完整參數列表見 `scripts/run_remote.sh` 開頭的註解。
 
@@ -130,6 +132,21 @@ uv run python scripts/train.py --name fused_1024                      # full run
 uv run python scripts/evaluate.py --weights runs/fused/fused_1024/best.pt --split test --save-csv preds.csv
 uv run python scripts/plot_results.py runs/fused/fused_1024/results.csv          # training curves -> results.png
 uv run python scripts/plot_preds.py preds.csv --data-dir data                     # test_pred_grid.jpg / test_pred_worst.jpg
+```
+
+### 兩階段：先粗後細（patch refiner）
+
+第 1 階段（ResTransUNet）在整張縮小的影像上找出 8 個點的大概位置；第 2 階段
+（`models/refiner.py`）在每個點附近，從**原圖**裁一塊 128×128 的小區塊（約 2.3 倍的解析度），
+重新預測一次。計算量只花在 8 個點附近。細節見 `src/dl_project/refine.py`。
+
+```bash
+# 遠端：替已完成的第 1 階段 run 訓練 refiner（最後會評估兩階段的 test 結果）
+GDRIVE_TOKEN='...' STAGE1=rtu_cnxt_zscore_e40 NAME=ref_cnxt_zscore EPOCHS=40 BATCH=16 bash run_remote.sh
+
+# 本機
+uv run python scripts/train_refine.py --stage1 runs/fused/<stage1>/best.pt --name ref_<stage1>
+uv run python scripts/evaluate.py --weights runs/fused/<stage1>/best.pt --refiner runs/fused/ref_<stage1>/best.pt
 ```
 
 ## TODO
