@@ -5,7 +5,7 @@ Usage (from the repo root):
     uv run python scripts/plot_results.py <results.csv> --out curves.png
 
 Panels: train loss, val loss, train vs val loss (log scale, shows the overfitting gap),
-val NME, val PCK@0.05 and learning rate. The dashed line marks the epoch saved as best.pt
+val NME, val PCK@0.05, learning rate and, when logged, val Pose mAP50-95. The dashed line marks the epoch saved as best.pt
 (lowest val NME, the same rule as train.py).
 """
 
@@ -27,6 +27,7 @@ PANELS = [
     ("val_nme", "metrics/NME (val) ↓"),
     ("val_pck05", "metrics/PCK@0.05 (val) ↑"),
     ("lr", "lr"),
+    ("val_map50_95", "metrics/Pose mAP50-95 (val) ↑"),  # only in newer results.csv
 ]
 
 
@@ -39,9 +40,13 @@ def load(path):
 def plot(res, out):
     ep = res["epoch"]
     best = int(np.argmin(res["val_nme"]))
-    fig, axes = plt.subplots(2, 3, figsize=(15, 8), tight_layout=True)
+    panels = [(k, t) for k, t in PANELS if k is None or k in res]
+    ncols = (len(panels) + 1) // 2
+    fig, axes = plt.subplots(2, ncols, figsize=(5 * ncols, 8), tight_layout=True)
+    for ax in axes.ravel()[len(panels) :]:
+        ax.axis("off")
 
-    for ax, (key, title) in zip(axes.ravel(), PANELS):
+    for ax, (key, title) in zip(axes.ravel(), panels):
         if key is None:
             for k, c in (("train_loss", "C0"), ("val_loss", "C3")):
                 ax.plot(ep, res[k], ".-", color=c, label=k.split("_")[0], ms=4)
