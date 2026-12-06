@@ -122,7 +122,7 @@ if ! "$PY" -c "import torchvision" >/dev/null 2>&1; then
 fi
 
 # numpy<2: PyTorch 2.3 is built against NumPy 1.x
-uv pip install --python "$PY" "numpy<2" pillow scipy tqdm gdown \
+uv pip install --python "$PY" "numpy<2" pillow scipy matplotlib tqdm gdown \
     cython json_tricks munkres xtcocotools \
     "mmengine>=0.4.0,<1.0.0" "mmcv-lite>=2.0.0,<3.0.0"
 uv pip install --python "$PY" --no-deps "mmpose==1.3.2"
@@ -188,12 +188,15 @@ fi
 RUN_DIR="runs/fused/$NAME"
 SAVE_RUN="$SAVE_DIR/$NAME"
 export PYTHONUNBUFFERED=1
+# small result files kept and uploaded alongside the weights
+RESULT_FILES=(results.csv results.png train.log test_metrics.txt test_preds.csv
+    test_pred_grid.jpg test_pred_worst.jpg)
 
 save_outputs() {
     # copy whatever exists so far (runs on success and on failure)
     [ -d "$ROOT/$RUN_DIR" ] || return 0
     mkdir -p "$SAVE_RUN"
-    for f in best.pt last.pt results.csv train.log test_metrics.txt test_preds.csv; do
+    for f in best.pt last.pt "${RESULT_FILES[@]}"; do
         [ -f "$ROOT/$RUN_DIR/$f" ] && cp -f "$ROOT/$RUN_DIR/$f" "$SAVE_RUN/" || true
     done
     echo "outputs copied to $SAVE_RUN"
@@ -221,7 +224,7 @@ upload_gdrive() {
     [ -n "${GDRIVE_TOKEN:-}" ] || return 0
     echo "uploading to Google Drive folder $GDRIVE_FOLDER_ID: fused/$NAME/"
     install_rclone
-    local files=(best.pt results.csv train.log test_metrics.txt test_preds.csv)
+    local files=(best.pt "${RESULT_FILES[@]}")
     [ "$UPLOAD_LAST" = "1" ] && files+=(last.pt)
     local filters=()
     for f in "${files[@]}"; do filters+=(--include "/$f"); done
@@ -266,9 +269,16 @@ step "7/8 evaluate on test"
     --workers "$WORKERS" --save-csv "$RUN_DIR/test_preds.csv" \
     2>&1 | tee "$RUN_DIR/test_metrics.txt"
 
+# plots are nice to have: a failure here must not lose the run
+"$PY" scripts/plot_results.py "$RUN_DIR/results.csv" \
+    || echo "warning: plot_results.py failed"
+"$PY" scripts/plot_preds.py "$RUN_DIR/test_preds.csv" --data-dir data --split test \
+    || echo "warning: plot_preds.py failed"
+
 step "8/8 save outputs"
 save_outputs
 trap - EXIT
 echo "weights : $SAVE_RUN/best.pt"
 echo "log     : $SAVE_RUN/results.csv"
 echo "metrics : $SAVE_RUN/test_metrics.txt"
+echo "plots   : $SAVE_RUN/results.png, test_pred_grid.jpg, test_pred_worst.jpg"
