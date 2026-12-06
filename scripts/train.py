@@ -470,14 +470,14 @@ def worker(rank, world_size, args, port):
 
             tqdm.write(
                 f"epoch {epoch + 1:3d}/{args.epochs}  lr {lr:.2e}  "
-                f"train {train_loss:.6f}  skip {skipped}  val {m['loss']:.6f}  "
+                f"train {train_loss:.3e}  skip {skipped}  val {m['loss']:.3e}  "
                 f"NME {m['nme']:.4f}  PCK {m['pck05']:.4f}  {dt:.0f}s"
                 f"{'  *best*' if is_best else ''}"
             )
             epoch_bar.set_postfix(best_nme=f"{best_nme:.4f}")
             with open(log_path, "a", newline="") as f:
                 csv.writer(f).writerow(
-                    [epoch + 1, f"{lr:.3e}", f"{train_loss:.6f}", skipped, f"{m['loss']:.6f}",
+                    [epoch + 1, f"{lr:.3e}", f"{train_loss:.4e}", skipped, f"{m['loss']:.4e}",
                      f"{m['nme']:.5f}", f"{m['pck05']:.5f}", f"{dt:.1f}"]
                 )  # fmt: skip
 
