@@ -427,11 +427,15 @@ def worker(rank, world_size, args, port):
             )
 
     log_path = save_dir / "results.csv"
+    log_cols = ["epoch", "lr", "train_loss", "skipped", "val_loss", "val_nme", "val_pck05",
+                "time_s", "val_map50_95"]  # fmt: skip
     if is_main and ckpt is None:
         with open(log_path, "w", newline="") as f:
-            csv.writer(f).writerow(
-                ["epoch", "lr", "train_loss", "skipped", "val_loss", "val_nme", "val_pck05", "time_s"]
-            )  # fmt: skip
+            csv.writer(f).writerow(log_cols)
+    elif is_main and log_path.exists():
+        # a run started before val_map50_95 existed keeps its original columns
+        with open(log_path) as f:
+            log_cols = next(csv.reader(f), log_cols)
 
     epoch_bar = tqdm(
         range(start_epoch, args.epochs),
@@ -471,14 +475,15 @@ def worker(rank, world_size, args, port):
             tqdm.write(
                 f"epoch {epoch + 1:3d}/{args.epochs}  lr {lr:.2e}  "
                 f"train {train_loss:.3e}  skip {skipped}  val {m['loss']:.3e}  "
-                f"NME {m['nme']:.4f}  PCK {m['pck05']:.4f}  {dt:.0f}s"
+                f"NME {m['nme']:.4f}  PCK {m['pck05']:.4f}  mAP {m['map50_95']:.4f}  {dt:.0f}s"
                 f"{'  *best*' if is_best else ''}"
             )
             epoch_bar.set_postfix(best_nme=f"{best_nme:.4f}")
             with open(log_path, "a", newline="") as f:
                 csv.writer(f).writerow(
                     [epoch + 1, f"{lr:.3e}", f"{train_loss:.4e}", skipped, f"{m['loss']:.4e}",
-                     f"{m['nme']:.5f}", f"{m['pck05']:.5f}", f"{dt:.1f}"]
+                     f"{m['nme']:.5f}", f"{m['pck05']:.5f}", f"{dt:.1f}",
+                     f"{m['map50_95']:.5f}"][: len(log_cols)]
                 )  # fmt: skip
 
             state = {
