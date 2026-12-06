@@ -62,7 +62,7 @@ NAME=fused_1024 bash run_remote.sh
 ```
 
 - 不要在 `/phfs` 底下執行 clone，程式碼和資料預設放在 `$HOME/dl-project`。
-- 結果（`best.pt`、`last.pt`、`results.csv`、`train.log`、`test_metrics.txt`、`test_preds.csv`）預設存到 PrimeHub 群組空間 `/project/<group>/runs/<NAME>/`（也就是 `/home/jovyan/<group>/runs/<NAME>/`）。不要存到 `/phfs`（大檔案會 I/O error）或 `./artifacts`（上限 100 MB）。
+- 結果（`best.pt`、`last.pt`、`results.csv`、`train.log`、`test_metrics.txt`、`test_preds.csv`，以及圖 `results.png`、`test_pred_grid.jpg`、`test_pred_worst.jpg`）預設存到 PrimeHub 群組空間 `/project/<group>/runs/<NAME>/`（也就是 `/home/jovyan/<group>/runs/<NAME>/`）。不要存到 `/phfs`（大檔案會 I/O error）或 `./artifacts`（上限 100 MB）。
 - 同一個 `NAME` 再執行一次會從 `last.pt` 自動續訓。
 
 常用參數（環境變數）：
@@ -99,6 +99,8 @@ NAME=fused_1024 bash run_remote.sh
 uv run python scripts/train.py --epochs 1 --limit 16 --name smoke     # smoke test
 uv run python scripts/train.py --name fused_1024                      # full run
 uv run python scripts/evaluate.py --weights runs/fused/fused_1024/best.pt --split test --save-csv preds.csv
+uv run python scripts/plot_results.py runs/fused/fused_1024/results.csv          # training curves -> results.png
+uv run python scripts/plot_preds.py preds.csv --data-dir data                     # test_pred_grid.jpg / test_pred_worst.jpg
 ```
 
 ## TODO
