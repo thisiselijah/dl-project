@@ -7,10 +7,31 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageOps
 from torch.utils.data import Dataset
 
 from .utils import load_gt
+
+INTENSITY_MODES = ("none", "zscore", "equalize")
+# zscore target: dataset1 / dataset2 differ mostly in brightness (mean ~92 vs ~142 of 255)
+TARGET_MEAN, TARGET_STD = 128.0, 64.0
+
+
+def normalize_intensity(img, mode):
+    """img: PIL grayscale image (before letterbox padding) -> same, with
+    none     unchanged
+    zscore   per-image mean / std matched to TARGET_MEAN / TARGET_STD, clipped to 0..255
+    equalize global histogram equalization (PIL ImageOps.equalize)
+    """
+    if mode == "none":
+        return img
+    if mode == "equalize":
+        return ImageOps.equalize(img)
+    if mode == "zscore":
+        a = np.asarray(img, dtype=np.float32)
+        a = (a - a.mean()) / (a.std() + 1e-6) * TARGET_STD + TARGET_MEAN
+        return Image.fromarray(np.clip(a, 0, 255).round().astype(np.uint8))
+    raise ValueError(f"unknown intensity mode {mode!r}, choose from {INTENSITY_MODES}")
 
 
 class MTDDH_Dataset(Dataset):
@@ -18,9 +39,14 @@ class MTDDH_Dataset(Dataset):
     TODO: This is for the training with my model
     """
 
-    def __init__(self, img_dir, size=(1024, 768), transform=None) -> None:
+    def __init__(
+        self, img_dir, size=(1024, 768), transform=None, intensity="none"
+    ) -> None:
         """transform: optional callable (canvas uint8 (H, W), kpts (8, 2)) ->
-        (canvas float32 in [0, 1], kpts), applied after letterbox (e.g. TrainAugment)."""
+        (canvas float32 in [0, 1], kpts), applied after letterbox (e.g. TrainAugment).
+        intensity: per-image brightness normalization, see normalize_intensity."""
+        assert intensity in INTENSITY_MODES, intensity
+        self.intensity = intensity
         self.paths = sorted(
             list(Path(img_dir).glob("*.jpg")) + list(Path(img_dir).glob("*.png"))
         )
@@ -41,10 +67,10 @@ class MTDDH_Dataset(Dataset):
 
         order = []
         for c in (0, 1):
-            idx = np.where(cls == c)[
-                0
-            ]  # indices of objects whose class is c 
-            idx = idx[np.argsort(box[idx, 0])]  # sort them by box cx (left to right in the image)
+            idx = np.where(cls == c)[0]  # indices of objects whose class is c
+            idx = idx[
+                np.argsort(box[idx, 0])
+            ]  # sort them by box cx (left to right in the image)
             order.extend(idx)
 
         kpts8 = kpts[order].reshape(8, 2)
@@ -57,9 +83,10 @@ class MTDDH_Dataset(Dataset):
         pad_x, pad_y = (tw - new_w) // 2, (th - new_h) // 2
 
         canvas = np.zeros((th, tw), dtype=np.uint8)
-        canvas[pad_y : pad_y + new_h, pad_x : pad_x + new_w] = np.array(
-            img.resize((new_w, new_h), Image.BILINEAR)
-        )
+        resized = img.resize((new_w, new_h), Image.BILINEAR)
+        # normalize the image itself, so the letterbox padding stays 0
+        resized = normalize_intensity(resized, self.intensity)
+        canvas[pad_y : pad_y + new_h, pad_x : pad_x + new_w] = np.array(resized)
 
         kpts_in = kpts8 * scale + np.array([pad_x, pad_y])
 

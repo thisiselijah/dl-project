@@ -236,7 +236,12 @@ def main():
     print(
         f"model {cfg.get('model', 'restransfpn')}  loss {loss_kind}  decoder {decoder}"
     )
-    ds = MTDDH_Dataset(Path(args.data_dir) / args.split / "images", size=size)
+    # same brightness normalization as in training (old checkpoints: none)
+    ds = MTDDH_Dataset(
+        Path(args.data_dir) / args.split / "images",
+        size=size,
+        intensity=cfg.get("intensity", "none"),
+    )
     loader = DataLoader(
         ds, batch_size=args.batch, shuffle=False, num_workers=args.workers
     )

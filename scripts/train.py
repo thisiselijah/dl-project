@@ -52,7 +52,7 @@ from evaluate import autocast, compute_metrics, pick_device, predict
 
 from dl_project.augment import TrainAugment
 from dl_project.codec import Codec
-from dl_project.data import MTDDH_Dataset
+from dl_project.data import INTENSITY_MODES, MTDDH_Dataset
 from dl_project.losses import KeypointLoss
 from dl_project.models import BACKBONES, MODELS, build_model
 
@@ -81,6 +81,12 @@ def parse_args():
     )
     p.add_argument("--aug-gamma", type=float, default=0.2, help="gamma in 1 +/- this")
     p.add_argument("--aug-gain", type=float, default=0.2, help="gain in 1 +/- this")
+    p.add_argument(
+        "--intensity",
+        default="none",
+        choices=INTENSITY_MODES,
+        help="per-image brightness normalization (all splits): zscore = match mean/std",
+    )
     # codec
     p.add_argument(
         "--stride",
@@ -393,9 +399,14 @@ def worker(rank, world_size, args, port):
         else None
     )
     train_ds = MTDDH_Dataset(
-        data_dir / "train" / "images", size=size, transform=augment
+        data_dir / "train" / "images",
+        size=size,
+        transform=augment,
+        intensity=args.intensity,
     )
-    val_ds = MTDDH_Dataset(data_dir / "val" / "images", size=size)
+    val_ds = MTDDH_Dataset(
+        data_dir / "val" / "images", size=size, intensity=args.intensity
+    )
     if args.limit:
         train_ds = Subset(train_ds, range(min(args.limit, len(train_ds))))
         val_ds = Subset(val_ds, range(min(args.limit, len(val_ds))))
@@ -428,7 +439,7 @@ def worker(rank, world_size, args, port):
         print(
             f"train {len(train_ds)}  val {len(val_ds)}  "
             f"batch {args.batch} ({per_gpu_batch}/GPU)  iters/epoch {len(train_loader)}  "
-            f"augment {'on' if args.augment else 'off'}"
+            f"augment {'on' if args.augment else 'off'}  intensity {args.intensity}"
         )
 
     decoder = "soft" if args.loss == "kl" else "argmax"
@@ -568,6 +579,7 @@ def main():
         saved.setdefault("model", "restransfpn")  # runs saved before --model existed
         saved.setdefault("pos_enc", "sine")
         saved.setdefault("backbone", "resnet50")
+        saved.setdefault("intensity", "none")
         saved.setdefault("drop_path", 0.1)
         saved.setdefault("amp", "off" if saved.get("no_amp") else "auto")
         saved.setdefault("clip_grad", 1.0)
