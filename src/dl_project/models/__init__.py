@@ -15,6 +15,7 @@ def build_model(cfg, pretrained=False):
         "tf_dim": cfg.get("tf_dim", 256),
         "tf_depth": cfg.get("tf_depth", 3),
         "tf_heads": cfg.get("tf_heads", 8),
+        "pos_enc": cfg.get("pos_enc", "sine"),
     }
     if name == "restransunet":
         return ResTransUNet(pretrained=pretrained, out_stride=stride, **tf)

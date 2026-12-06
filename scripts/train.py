@@ -103,6 +103,12 @@ def parse_args():
     )
     # model
     p.add_argument("--model", default="restransunet", choices=MODELS)
+    p.add_argument(
+        "--pos-enc",
+        default="sine",
+        choices=["sine", "rope"],
+        help="Transformer positions: added sine encoding, or 2D RoPE in attention",
+    )
     p.add_argument("--tf-dim", type=int, default=256)
     p.add_argument("--tf-depth", type=int, default=3)
     p.add_argument("--tf-heads", type=int, default=8)
@@ -421,7 +427,7 @@ def worker(rank, world_size, args, port):
     if is_main:
         extra = f" (coord weight {args.coord_weight})" if args.loss == "kl" else ""
         print(
-            f"model {args.model}  loss {args.loss}{extra}  decoder {decoder}  stride {args.stride}"
+            f"model {args.model} ({args.pos_enc})  loss {args.loss}{extra}  decoder {decoder}  stride {args.stride}"
         )
 
     # model
@@ -548,6 +554,7 @@ def main():
         saved = torch.load(args.resume, map_location="cpu", weights_only=False)["args"]
         saved.setdefault("pretrained", not saved.get("no_pretrained", False))
         saved.setdefault("model", "restransfpn")  # runs saved before --model existed
+        saved.setdefault("pos_enc", "sine")
         saved.setdefault("amp", "off" if saved.get("no_amp") else "auto")
         saved.setdefault("clip_grad", 1.0)
         saved.setdefault("max_bad_steps", 50)

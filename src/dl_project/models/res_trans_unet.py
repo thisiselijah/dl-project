@@ -32,6 +32,7 @@ class ResTransUNet(nn.Module):
         tf_dim=256,
         tf_depth=3,
         tf_heads=8,
+        pos_enc="sine",
         out_stride=4,
     ):
         super().__init__()
@@ -41,7 +42,7 @@ class ResTransUNet(nn.Module):
         c2_ch, c3_ch, c4_ch, c5_ch = self.backbone.out_channels  # 256 ... 2048
         stem_ch = self.backbone.bn1.num_features  # 64, stride 2
         self.transformer = TinyTransformer(
-            in_ch=c5_ch, dim=tf_dim, depth=tf_depth, heads=tf_heads
+            in_ch=c5_ch, dim=tf_dim, depth=tf_depth, heads=tf_heads, pos=pos_enc
         )
 
         # (skip channels, output channels) from stride 16 down to out_stride
