@@ -16,8 +16,8 @@ import torch
 from torch import nn
 
 from .heatmap import HeatmapHead
-from .res_trans_fpn import TinyTransformer
 from .resnet50 import ResNet50
+from .transformer import TinyTransformer
 from .u_net import DoubleConv, Up
 
 # decoder width at strides 16, 8, 4, 2, 1
