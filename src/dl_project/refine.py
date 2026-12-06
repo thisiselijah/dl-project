@@ -247,11 +247,15 @@ def refine(
     return out, loss_sum / max(n, 1)
 
 
-def refine_predictions(res, model, img_dir, device, cfg, iters=1, **kw):
+def refine_predictions(res, model, img_dir, device, cfg, iters=1, mix=None, **kw):
     """evaluate.predict() result -> a copy with refined res["pred"] (stage-1 maxvals kept).
 
-    cfg: the refiner checkpoint args (window, patch, intensity, size).
+    cfg: the refiner checkpoint args (window, patch, intensity, size, mix).
+    mix: final pred = (1 - mix) * stage 1 + mix * refined. The two stages make roughly
+    independent errors, so averaging (0.5) beats either alone: val PCK 0.822 (stage 1),
+    0.831 (refined), 0.834 (mix 0.5). Default: the checkpoint's mix, else 0.5.
     """
+    mix = cfg.get("mix", 0.5) if mix is None else mix
     names = [Path(p).name for p in res["paths"]]
     centers = dict(zip(names, res["pred"]))
     loss = res["loss"]
@@ -261,7 +265,7 @@ def refine_predictions(res, model, img_dir, device, cfg, iters=1, **kw):
             intensity=cfg["intensity"], window=cfg["window"], patch=cfg["patch"], **kw,
         )  # fmt: skip
     out = dict(res)
-    out["pred"] = np.stack([centers[n] for n in names])
+    out["pred"] = (1 - mix) * res["pred"] + mix * np.stack([centers[n] for n in names])
     out["loss"] = loss
     return out
 

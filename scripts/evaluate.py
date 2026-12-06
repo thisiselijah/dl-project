@@ -221,6 +221,12 @@ def parse_args():
     )
     p.add_argument("--refine-iters", type=int, default=1, help="refinement passes")
     p.add_argument(
+        "--refine-mix",
+        type=float,
+        default=None,
+        help="pred = (1 - mix) * stage 1 + mix * refined (default: the refiner's, 0.5)",
+    )
+    p.add_argument(
         "--refine-flip",
         action="store_true",
         help="also refine the mirrored patches and average (2x refiner cost)",
@@ -275,11 +281,12 @@ def main():
         )
         print(
             f"refiner {args.refiner}  iters {args.refine_iters}  "
+            f"mix {ref_cfg.get('mix', 0.5) if args.refine_mix is None else args.refine_mix}  "
             f"flip {'on' if args.refine_flip else 'off'}"
         )
         res = refine_predictions(
             res, refiner, Path(args.data_dir) / args.split / "images", device,
-            ref_cfg, iters=args.refine_iters, flip=args.refine_flip,
+            ref_cfg, iters=args.refine_iters, flip=args.refine_flip, mix=args.refine_mix,
             workers=args.workers, amp_ctx=lambda: autocast(device, True, torch.bfloat16),
         )  # fmt: skip
         m = compute_metrics(res)

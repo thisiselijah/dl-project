@@ -3,7 +3,8 @@
 Training patches are cut around GT + random jitter, so stage 1 is only needed for
 validation: the val split is predicted once by the stage-1 checkpoint, then every epoch
 the refiner re-predicts each keypoint in a patch around that prediction, and the
-refined val NME / PCK@0.05 is compared with stage 1 alone. best.pt = highest val PCK.
+refined (mixed with stage 1, --mix) val NME / PCK@0.05 is compared with stage 1
+alone. best.pt = highest val PCK.
 
 Single GPU (the refiner is small; patch loading is the bottleneck, not the GPU).
 
@@ -79,6 +80,12 @@ def parse_args():
     # loss
     p.add_argument("--sigma", type=float, default=2.0, help="target sigma, heatmap px")
     p.add_argument("--coord-weight", type=float, default=0.1)
+    p.add_argument(
+        "--mix",
+        type=float,
+        default=0.5,
+        help="val / eval pred = (1 - mix) * stage 1 + mix * refined (1 = refined only)",
+    )
     # optimization
     p.add_argument("--epochs", type=int, default=60)
     p.add_argument(
@@ -194,7 +201,8 @@ def main():
     )
     print(
         f"refiner {n_par:.1f} M params  patch {args.patch} px = {args.window:g} input px "
-        f"({args.patch / args.window:.2f}x)  jitter {args.jitter:g}  intensity {args.intensity}"
+        f"({args.patch / args.window:.2f}x)  jitter {args.jitter:g}  mix {args.mix:g}  "
+        f"intensity {args.intensity}"
     )
     print(
         f"stage 1 ({args.stage1}) val: NME {m1['nme']:.4f}  PCK {m1['pck05']:.4f}  "
