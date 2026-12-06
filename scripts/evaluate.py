@@ -3,6 +3,8 @@
 Usage (from the repo root):
     uv run python scripts/evaluate.py --weights runs/fused/<name>/best.pt --split test
     uv run python scripts/evaluate.py --weights ... --split test --save-csv preds.csv
+    # two-stage: stage-1 model + patch refiner (scripts/train_refine.py)
+    uv run python scripts/evaluate.py --weights <stage1>/best.pt --refiner <refiner>/best.pt
 
 The model always outputs 8 keypoints in a fixed order (left/right pelvis, then
 left/right femur), so no matching step is needed, unlike the YOLO evaluation.
@@ -30,6 +32,7 @@ from dl_project.losses import KeypointLoss
 from dl_project.metrics import nme, pck05
 from dl_project.models import build_model
 from dl_project.pose_map import pose_map
+from dl_project.refine import build_refiner, refine_predictions
 
 # keypoint order produced by MTDDH_Dataset (image-left first within each class)
 KPT_NAMES = [
@@ -213,6 +216,15 @@ def parse_args():
         choices=["argmax", "soft"],
         help="heatmap decoder (default: soft for kl-trained models, else argmax)",
     )
+    p.add_argument(
+        "--refiner", default=None, help="stage-2 patch refiner checkpoint (optional)"
+    )
+    p.add_argument("--refine-iters", type=int, default=1, help="refinement passes")
+    p.add_argument(
+        "--refine-flip",
+        action="store_true",
+        help="also refine the mirrored patches and average (2x refiner cost)",
+    )
     return p.parse_args()
 
 
@@ -248,6 +260,29 @@ def main():
 
     res = predict(model, loader, codec, device, criterion=criterion)
     m = compute_metrics(res)
+
+    if args.refiner:
+        ref_ckpt = torch.load(args.refiner, map_location="cpu", weights_only=False)
+        ref_cfg = ref_ckpt["args"]
+        assert ref_cfg["intensity"] == cfg.get("intensity", "none"), (
+            "refiner and stage 1 were trained with different --intensity"
+        )
+        refiner = build_refiner(ref_cfg).to(device)
+        refiner.load_state_dict(ref_ckpt["model"])
+        print(
+            f"stage 1 only: NME {m['nme']:.4f}  PCK@0.05 {m['pck05']:.4f}  "
+            f"mAP50-95 {m['map50_95']:.4f}"
+        )
+        print(
+            f"refiner {args.refiner}  iters {args.refine_iters}  "
+            f"flip {'on' if args.refine_flip else 'off'}"
+        )
+        res = refine_predictions(
+            res, refiner, Path(args.data_dir) / args.split / "images", device,
+            ref_cfg, iters=args.refine_iters, flip=args.refine_flip,
+            workers=args.workers, amp_ctx=lambda: autocast(device, True, torch.bfloat16),
+        )  # fmt: skip
+        m = compute_metrics(res)
     print_metrics(m, f"{args.split} ({len(ds)} images, {len(ds) * 8} keypoints)")
 
     if args.save_csv:
