@@ -20,7 +20,8 @@ Usage (from the repo root):
     # resume after a disconnect
     python scripts/train.py --resume runs/fused/fused_1024/last.pt
 
-Each epoch: train with weighted heatmap MSE, then (on rank 0) decode on the val
+Each epoch: train with weighted heatmap MSE (or --loss kl: softmax KL + soft-argmax
+coordinate L1, decoded with soft-argmax), then (on rank 0) decode on the val
 split and compute NME / PCK@0.05. best.pt is the epoch with the lowest val NME.
 """
 
@@ -50,6 +51,7 @@ from evaluate import autocast, compute_metrics, pick_device, predict
 from dl_project.augment import TrainAugment
 from dl_project.codec import Codec
 from dl_project.data import MTDDH_Dataset
+from dl_project.losses import KeypointLoss
 from dl_project.models.fused_net import FusedNet
 
 
@@ -80,6 +82,18 @@ def parse_args():
     # codec
     p.add_argument("--stride", type=int, default=4)
     p.add_argument("--sigma", type=float, default=2.0)
+    p.add_argument(
+        "--loss",
+        default="mse",
+        choices=["mse", "kl"],
+        help="mse: heatmap MSE + argmax; kl: softmax KL + soft-argmax coordinate L1",
+    )
+    p.add_argument(
+        "--coord-weight",
+        type=float,
+        default=0.1,
+        help="kl only: weight of the L1 coordinate loss (heatmap pixels)",
+    )
     # model
     p.add_argument("--tf-dim", type=int, default=256)
     p.add_argument("--tf-depth", type=int, default=3)
@@ -215,14 +229,9 @@ def nonfinite_params(model):
     return [n for n, p in model.named_parameters() if not torch.isfinite(p).all()]
 
 
-def heatmap_loss(pred, target, weight):
-    """Weighted MSE: (B, K, H, W) vs (B, K, H, W), weight (B, K)."""
-    return (((pred.float() - target) ** 2).mean(dim=(2, 3)) * weight).mean()
-
-
 def train_one_epoch(
-    model, raw_model, loader, codec, optimizer, scheduler, scaler, device, amp,
-    args, monitor, pbar_desc, is_main, ddp,
+    model, raw_model, loader, codec, criterion, optimizer, scheduler, scaler, device,
+    amp, args, monitor, pbar_desc, is_main, ddp,
 ):  # fmt: skip
     """Returns (mean loss over finite steps, number of skipped steps)."""
     use_amp, amp_dtype = amp
@@ -239,7 +248,7 @@ def train_one_epoch(
 
         with autocast(device, use_amp, amp_dtype):
             out = model(images)
-        loss = heatmap_loss(out, tgt, w)
+        loss = criterion(out, tgt, w, batch["kpts"])  # fp32
 
         optimizer.zero_grad(set_to_none=True)
         scaler.scale(loss).backward()
@@ -390,7 +399,14 @@ def worker(rank, world_size, args, port):
             f"augment {'on' if args.augment else 'off'}"
         )
 
-    codec = Codec(input_size=size, stride=args.stride, sigma=args.sigma)
+    decoder = "soft" if args.loss == "kl" else "argmax"
+    codec = Codec(
+        input_size=size, stride=args.stride, sigma=args.sigma, decoder=decoder
+    )
+    criterion = KeypointLoss(args.loss, args.coord_weight, args.stride)
+    if is_main:
+        extra = f" (coord weight {args.coord_weight})" if args.loss == "kl" else ""
+        print(f"loss {args.loss}{extra}  decoder {decoder}")
 
     # model
     model = FusedNet(
@@ -451,8 +467,8 @@ def worker(rank, world_size, args, port):
             train_sampler.set_epoch(epoch)
 
         train_loss, skipped = train_one_epoch(
-            model, raw_model, train_loader, codec, optimizer, scheduler, scaler,
-            device, amp, args, monitor, f"train {epoch + 1}/{args.epochs}",
+            model, raw_model, train_loader, codec, criterion, optimizer, scheduler,
+            scaler, device, amp, args, monitor, f"train {epoch + 1}/{args.epochs}",
             is_main, ddp,
         )  # fmt: skip
 
@@ -465,6 +481,7 @@ def worker(rank, world_size, args, port):
                 amp=use_amp,
                 progress=True,
                 amp_dtype=amp_dtype,
+                criterion=criterion,
             )
             m = compute_metrics(res)
             dt = time.time() - t0
@@ -524,6 +541,8 @@ def main():
         saved.setdefault("max_bad_steps", 50)
         # runs saved before augmentation existed keep training without it
         for k, v in {
+            "loss": "mse",
+            "coord_weight": 0.1,
             "augment": False,
             "aug_rotate": 10.0,
             "aug_scale": 0.15,

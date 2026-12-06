@@ -1,10 +1,16 @@
+import math
+
 import torch
+
+from dl_project.losses import soft_argmax
 
 
 class Codec:
-    def __init__(self, input_size=(1024, 768), stride=4, sigma=2.0) -> None:
+    def __init__(self, input_size=(1024, 768), stride=4, sigma=2.0, decoder="argmax"):
+        assert decoder in ("argmax", "soft"), decoder
         self.stride = stride
         self.sigma = sigma
+        self.decoder = decoder  # "soft" only makes sense for a model trained with kl
         self.hm_w = input_size[0] // self.stride
         self.hm_h = input_size[1] // self.stride
 
@@ -14,8 +20,8 @@ class Codec:
         - vis : visibility, >0 means labeled
         kpts (K, 2), vis (K, ) -> heatmap (K, hm_h, hm_w), weight (K, )
         """
-        
-        # Note: view is similar to reshape but coping would not happend  
+
+        # Note: view is similar to reshape but coping would not happend
         k = kpts / self.stride
         xs = torch.arange(self.hm_w, dtype=torch.float32).view(1, 1, self.hm_w)
         ys = torch.arange(self.hm_h, dtype=torch.float32).view(1, self.hm_h, 1)
@@ -36,9 +42,11 @@ class Codec:
         """This method is to decode the heatmap when evaluation and inference.
         heatmaps (B, K, hm_h, hm_w) -> coords (B, K, 2) input-image coords, maxvals (B, K)
         """
+        if self.decoder == "soft":
+            return self.decode_soft(heatmaps)
         B, K, H, W = heatmaps.shape
         maxvals, idx = heatmaps.flatten(2).max(-1)  # (B, K)
-        
+
         # 1d indices -> 2d coords
         x = (idx % W).float()
         y = (idx // W).float()
@@ -55,3 +63,13 @@ class Codec:
 
         coords = torch.stack([x, y], dim=-1) * self.stride  # (B, K, 2)
         return coords, maxvals
+
+    def decode_soft(self, logits):
+        """Soft-argmax (expected position under softmax), in fp32.
+
+        maxvals = peak probability x 2*pi*sigma^2, i.e. relative to the peak of the
+        normalized Gaussian target, so a confident prediction scores about 1 like argmax.
+        """
+        coords, probs = soft_argmax(logits.float())
+        peak = probs.flatten(2).max(-1).values
+        return coords * self.stride, peak * (2 * math.pi * self.sigma**2)

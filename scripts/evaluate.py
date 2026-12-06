@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from dl_project.codec import Codec
 from dl_project.data import MTDDH_Dataset
+from dl_project.losses import KeypointLoss
 from dl_project.metrics import nme, pck05
 from dl_project.models.fused_net import FusedNet
 from dl_project.pose_map import pose_map
@@ -62,14 +63,16 @@ def autocast(device, enabled, dtype=torch.float16):
 
 @torch.no_grad()
 def predict(
-    model, loader, codec, device, amp=True, progress=True, amp_dtype=torch.float16
-):
+    model, loader, codec, device, amp=True, progress=True, amp_dtype=torch.float16,
+    criterion=None,
+):  # fmt: skip
     """Run the model over a loader and return predictions in original-image pixels.
 
     Returns a dict of numpy arrays:
         pred, gt (N, 8, 2), vis (N, 8), boxes (N, 4, 4) cxcywh, maxvals (N, 8),
-        paths (list of N str), loss (mean weighted heatmap MSE)
+        paths (list of N str), loss (mean of criterion, default weighted heatmap MSE)
     """
+    criterion = criterion or KeypointLoss("mse")
     model.eval()
     use_amp = amp and device.type == "cuda"
     out = {k: [] for k in ("pred", "gt", "vis", "boxes", "maxvals", "paths")}
@@ -83,11 +86,11 @@ def predict(
             heatmaps = model(images)
         heatmaps = heatmaps.float().cpu()
 
-        # heatmap loss, same definition as in training
+        # loss, same definition as in training
         targets = [codec.encode(k, v) for k, v in zip(batch["kpts"], batch["vis"])]
         tgt = torch.stack([t for t, _ in targets])
         w = torch.stack([w for _, w in targets])
-        loss = (((heatmaps - tgt) ** 2).mean(dim=(2, 3)) * w).mean()
+        loss = criterion(heatmaps, tgt, w, batch["kpts"])
         loss_sum += loss.item() * len(images)
         n += len(images)
 
@@ -192,7 +195,7 @@ def print_metrics(m, title=""):
     print(f"Pose mAP50-95: {m['map50_95']:.4f}  (mAP50 {m['map50']:.4f})")
     print(f"NME       : {m['nme']:.4f}")
     print(f"PCK@0.05  : {m['pck05']:.4f}")
-    print(f"heatmap loss: {m['loss']:.6f}")
+    print(f"loss      : {m['loss']:.4e}")
     print("NME per keypoint:")
     for k, v in m["nme_per_kpt"].items():
         print(f"  {k:<14} {v:.4f}")
@@ -209,6 +212,12 @@ def parse_args():
     p.add_argument("--workers", type=int, default=2)
     p.add_argument("--device", default=None, help="cuda / mps / cpu (default: auto)")
     p.add_argument("--save-csv", default=None, help="write per-keypoint predictions")
+    p.add_argument(
+        "--decode",
+        default=None,
+        choices=["argmax", "soft"],
+        help="heatmap decoder (default: soft for kl-trained models, else argmax)",
+    )
     return p.parse_args()
 
 
@@ -218,15 +227,24 @@ def main():
     model, cfg = load_model(args.weights, device)
 
     size = tuple(cfg.get("size", (1024, 768)))
+    loss_kind = cfg.get("loss", "mse")
+    decoder = args.decode or ("soft" if loss_kind == "kl" else "argmax")
     codec = Codec(
-        input_size=size, stride=cfg.get("stride", 4), sigma=cfg.get("sigma", 2.0)
+        input_size=size,
+        stride=cfg.get("stride", 4),
+        sigma=cfg.get("sigma", 2.0),
+        decoder=decoder,
     )
+    criterion = KeypointLoss(
+        loss_kind, cfg.get("coord_weight", 0.1), cfg.get("stride", 4)
+    )
+    print(f"loss {loss_kind}  decoder {decoder}")
     ds = MTDDH_Dataset(Path(args.data_dir) / args.split / "images", size=size)
     loader = DataLoader(
         ds, batch_size=args.batch, shuffle=False, num_workers=args.workers
     )
 
-    res = predict(model, loader, codec, device)
+    res = predict(model, loader, codec, device, criterion=criterion)
     m = compute_metrics(res)
     print_metrics(m, f"{args.split} ({len(ds)} images, {len(ds) * 8} keypoints)")
 
