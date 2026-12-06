@@ -1,4 +1,4 @@
-"""Evaluate a trained FusedNet checkpoint on the MTDDH dataset (NME, PCK@0.05).
+"""Evaluate a trained FusedNet checkpoint on the MTDDH dataset (Pose mAP50-95, NME, PCK@0.05).
 
 Usage (from the repo root):
     uv run python scripts/evaluate.py --weights runs/fused/<name>/best.pt --split test
@@ -7,6 +7,8 @@ Usage (from the repo root):
 The model always outputs 8 keypoints in a fixed order (left/right pelvis, then
 left/right femur), so no matching step is needed, unlike the YOLO evaluation.
 NME is normalized by the long side of each GT object box, as in the assignment.
+Pose mAP follows Ultralytics' OKS definition (see dl_project/pose_map.py); each of the
+4 objects is scored by the mean heatmap peak of its 2 keypoints.
 """
 
 import argparse
@@ -26,6 +28,7 @@ from dl_project.codec import Codec
 from dl_project.data import MTDDH_Dataset
 from dl_project.metrics import nme, pck05
 from dl_project.models.fused_net import FusedNet
+from dl_project.pose_map import pose_map
 
 # keypoint order produced by MTDDH_Dataset (image-left first within each class)
 KPT_NAMES = [
@@ -108,6 +111,27 @@ def predict(
     return res
 
 
+# class of each of the 4 objects, in MTDDH_Dataset order (2 pelvis, then 2 femur)
+OBJ_CLS = np.array([0, 0, 1, 1])
+
+
+def compute_pose_map(res):
+    """Ultralytics-style Pose mAP: 4 detections per image, score = mean heatmap peak."""
+    N = len(res["pred"])
+    pred = res["pred"].reshape(N, 4, 2, 2)
+    gt = res["gt"].reshape(N, 4, 2, 2)
+    vis = res["vis"].reshape(N, 4, 2)
+    score = res["maxvals"].reshape(N, 4, 2).mean(-1)
+    images = (
+        {
+            "pred_kpts": pred[i], "pred_scores": score[i], "pred_cls": OBJ_CLS,
+            "gt_kpts": gt[i], "gt_vis": vis[i], "gt_boxes": res["boxes"][i], "gt_cls": OBJ_CLS,
+        }
+        for i in range(N)
+    )  # fmt: skip
+    return pose_map(images)
+
+
 def compute_metrics(res):
     """NME / PCK@0.05 over all objects, plus per-keypoint NME for error analysis."""
     N = len(res["pred"])
@@ -122,8 +146,11 @@ def compute_metrics(res):
     L = np.repeat(L, 2, axis=1)  # (N, 8)
     err = np.linalg.norm(res["pred"] - res["gt"], axis=-1) / L
 
+    pm = compute_pose_map(res)
     return {
         "loss": res["loss"],
+        "map50_95": pm["map50_95"],
+        "map50": pm["map50"],
         "nme": float(nme(P, G, M, B)),
         "pck05": float(pck05(P, G, M, B)),
         "nme_per_kpt": dict(zip(KPT_NAMES, err.mean(0).tolist())),
@@ -162,6 +189,7 @@ def save_csv(path, res, err):
 
 def print_metrics(m, title=""):
     print(f"===== {title} =====")
+    print(f"Pose mAP50-95: {m['map50_95']:.4f}  (mAP50 {m['map50']:.4f})")
     print(f"NME       : {m['nme']:.4f}")
     print(f"PCK@0.05  : {m['pck05']:.4f}")
     print(f"heatmap loss: {m['loss']:.6f}")
