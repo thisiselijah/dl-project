@@ -92,7 +92,7 @@ def parse_args():
         "--stride",
         type=int,
         default=4,
-        help="heatmap stride = model output stride (restransunet: 1, 2 or 4)",
+        help="heatmap stride = model output stride (restransunet / restransfpn: 4)",
     )
     p.add_argument("--sigma", type=float, default=2.0)
     p.add_argument(
@@ -120,12 +120,6 @@ def parse_args():
         type=float,
         default=0.1,
         help="ConvNeXt stochastic depth rate (max, grows linearly over the blocks)",
-    )
-    p.add_argument(
-        "--pos-enc",
-        default="sine",
-        choices=["sine", "rope"],
-        help="Transformer positions: added sine encoding, or 2D RoPE in attention",
     )
     p.add_argument("--tf-dim", type=int, default=256)
     p.add_argument("--tf-depth", type=int, default=3)
@@ -450,7 +444,7 @@ def worker(rank, world_size, args, port):
     if is_main:
         extra = f" (coord weight {args.coord_weight})" if args.loss == "kl" else ""
         print(
-            f"model {args.model} ({args.backbone}, {args.pos_enc})  loss {args.loss}{extra}  decoder {decoder}  stride {args.stride}"
+            f"model {args.model} ({args.backbone})  loss {args.loss}{extra}  decoder {decoder}  stride {args.stride}"
         )
 
     # model
@@ -577,7 +571,6 @@ def main():
         saved = torch.load(args.resume, map_location="cpu", weights_only=False)["args"]
         saved.setdefault("pretrained", not saved.get("no_pretrained", False))
         saved.setdefault("model", "restransfpn")  # runs saved before --model existed
-        saved.setdefault("pos_enc", "sine")
         saved.setdefault("backbone", "resnet50")
         saved.setdefault("intensity", "none")
         saved.setdefault("drop_path", 0.1)

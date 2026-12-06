@@ -22,7 +22,6 @@ class ResTransFPN(nn.Module):
         tf_dim=256,
         tf_depth=3,
         tf_heads=8,
-        pos_enc="sine",
         fpn_channels=256,
         backbone="resnet50",
         drop_path=0.1,
@@ -31,7 +30,7 @@ class ResTransFPN(nn.Module):
         self.backbone = build_backbone(backbone, pretrained, drop_path)
         c2_ch, c3_ch, c4_ch, c5_ch = self.backbone.out_channels
         self.transformer = TinyTransformer(
-            in_ch=c5_ch, dim=tf_dim, depth=tf_depth, heads=tf_heads, pos=pos_enc
+            in_ch=c5_ch, dim=tf_dim, depth=tf_depth, heads=tf_heads
         )
         self.fpn = FPN([c2_ch, c3_ch, c4_ch, tf_dim], fpn_channels)
         self.head = HeatmapHead(fpn_channels, num_kpts)
