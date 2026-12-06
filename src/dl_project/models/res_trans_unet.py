@@ -1,5 +1,5 @@
 """
-ResTransUNet: ResNet50 -> Tiny Transformer (on C5) -> U-Net decoder -> HeatmapHead.
+ResTransUNet: ResNet50 (or ConvNeXt) -> Tiny Transformer (on C5) -> U-Net decoder -> HeatmapHead.
 
 Same encoder as ResTransFPN (ImageNet ResNet50 + Transformer on C5); the FPN (1x1 laterals
 added together, one 3x3 conv) is replaced by a U-Net decoder: at every scale, upsample x2,
@@ -15,8 +15,8 @@ Output: (B, num_kpts, H / out_stride, W / out_stride) heatmaps, out_stride in {1
 import torch
 from torch import nn
 
+from .backbone import build_backbone
 from .heatmap import HeatmapHead
-from .resnet50 import ResNet50
 from .transformer import TinyTransformer
 from .u_net import DoubleConv, Up
 
@@ -34,13 +34,21 @@ class ResTransUNet(nn.Module):
         tf_heads=8,
         pos_enc="sine",
         out_stride=4,
+        backbone="resnet50",
+        drop_path=0.1,
     ):
         super().__init__()
         assert out_stride in (1, 2, 4), out_stride
         self.out_stride = out_stride
-        self.backbone = ResNet50(pretrained=pretrained)
-        c2_ch, c3_ch, c4_ch, c5_ch = self.backbone.out_channels  # 256 ... 2048
-        stem_ch = self.backbone.bn1.num_features  # 64, stride 2
+        self.is_resnet = backbone == "resnet50"
+        if not self.is_resnet:
+            assert out_stride == 4, (
+                f"{backbone} has no stride-2 feature: use --stride 4"
+            )
+        self.backbone = build_backbone(backbone, pretrained, drop_path)
+        c2_ch, c3_ch, c4_ch, c5_ch = self.backbone.out_channels
+        # stride-2 skip only exists for ResNet (stem output before the max-pool)
+        stem_ch = self.backbone.bn1.num_features if self.is_resnet else 0
         self.transformer = TinyTransformer(
             in_ch=c5_ch, dim=tf_dim, depth=tf_depth, heads=tf_heads, pos=pos_enc
         )
@@ -67,11 +75,15 @@ class ResTransUNet(nn.Module):
     def forward(self, x):
         x = (x - self.mean) / self.std
         bb = self.backbone
-        s2 = bb.relu(bb.bn1(bb.conv1(x)))  # stride 2 (before the max-pool)
-        c2 = bb.layer1(bb.maxpool(s2))  # 4
-        c3 = bb.layer2(c2)  # 8
-        c4 = bb.layer3(c3)  # 16
-        c5 = self.transformer(bb.layer4(c4))  # 32
+        if self.is_resnet:
+            s2 = bb.relu(bb.bn1(bb.conv1(x)))  # stride 2 (before the max-pool)
+            c2 = bb.layer1(bb.maxpool(s2))  # 4
+            c3 = bb.layer2(c2)  # 8
+            c4 = bb.layer3(c3)  # 16
+            c5 = bb.layer4(c4)  # 32
+        else:
+            (c2, c3, c4, c5), s2 = bb(x), None  # out_stride 4: s2 is never used
+        c5 = self.transformer(c5)
 
         skips = [c4, c3, c2, s2]
         if self.shallow is not None:

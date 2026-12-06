@@ -1,5 +1,5 @@
 """
-ResTransFPN: ResNet50 -> Tiny Transformer (on C5) -> FPN -> HeatmapHead.
+ResTransFPN: ResNet50 (or ConvNeXt) -> Tiny Transformer (on C5) -> FPN -> HeatmapHead.
 
 Input : (B, 3, H, W) image in [0, 1] (ImageNet normalization is done inside forward)
 Output: (B, num_kpts, H/4, W/4) heatmaps
@@ -8,9 +8,9 @@ Output: (B, num_kpts, H/4, W/4) heatmaps
 import torch
 from torch import nn
 
+from .backbone import build_backbone
 from .fpn import FPN
 from .heatmap import HeatmapHead
-from .resnet50 import ResNet50
 from .transformer import TinyTransformer
 
 
@@ -24,9 +24,11 @@ class ResTransFPN(nn.Module):
         tf_heads=8,
         pos_enc="sine",
         fpn_channels=256,
+        backbone="resnet50",
+        drop_path=0.1,
     ):
         super().__init__()
-        self.backbone = ResNet50(pretrained=pretrained)
+        self.backbone = build_backbone(backbone, pretrained, drop_path)
         c2_ch, c3_ch, c4_ch, c5_ch = self.backbone.out_channels
         self.transformer = TinyTransformer(
             in_ch=c5_ch, dim=tf_dim, depth=tf_depth, heads=tf_heads, pos=pos_enc

@@ -178,6 +178,12 @@ step "5/8 pretrained weights"
 if [ "$PRETRAINED" = "1" ]; then
     "$PY" -c "from torchvision.models import resnet50, ResNet50_Weights; \
 resnet50(weights=ResNet50_Weights.IMAGENET1K_V2); print('ResNet50 ImageNet weights cached')"
+    # a ConvNeXt backbone in TRAIN_ARGS: download it once here, not from both DDP ranks
+    CNX=$(printf '%s' "$TRAIN_ARGS" | grep -oE 'convnext_[tsb]' | head -1 || true)
+    if [ -n "$CNX" ]; then
+        PYTHONPATH=src "$PY" -c "from dl_project.models.convnext import ConvNeXtBackbone; \
+ConvNeXtBackbone('$CNX', pretrained=True); print('$CNX ImageNet weights cached')"
+    fi
     PRETRAIN_FLAG="--pretrained"
 else
     echo "PRETRAINED=0: training from random init"

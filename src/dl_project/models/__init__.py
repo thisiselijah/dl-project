@@ -1,10 +1,12 @@
 """Model registry shared by train.py and evaluate.py."""
 
+from .backbone import BACKBONES
 from .res_trans_fpn import ResTransFPN
 from .res_trans_unet import ResTransUNet
 from .u_net import UNet
 
 MODELS = ("restransunet", "restransfpn", "unet")
+__all__ = ["BACKBONES", "MODELS", "build_model"]
 
 
 def build_model(cfg, pretrained=False):
@@ -16,6 +18,8 @@ def build_model(cfg, pretrained=False):
         "tf_depth": cfg.get("tf_depth", 3),
         "tf_heads": cfg.get("tf_heads", 8),
         "pos_enc": cfg.get("pos_enc", "sine"),
+        "backbone": cfg.get("backbone", "resnet50"),
+        "drop_path": cfg.get("drop_path", 0.1),
     }
     if name == "restransunet":
         return ResTransUNet(pretrained=pretrained, out_stride=stride, **tf)

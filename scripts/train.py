@@ -54,7 +54,7 @@ from dl_project.augment import TrainAugment
 from dl_project.codec import Codec
 from dl_project.data import MTDDH_Dataset
 from dl_project.losses import KeypointLoss
-from dl_project.models import MODELS, build_model
+from dl_project.models import BACKBONES, MODELS, build_model
 
 
 def parse_args():
@@ -103,6 +103,18 @@ def parse_args():
     )
     # model
     p.add_argument("--model", default="restransunet", choices=MODELS)
+    p.add_argument(
+        "--backbone",
+        default="resnet50",
+        choices=BACKBONES,
+        help="encoder of restransunet / restransfpn (ImageNet weights with --pretrained)",
+    )
+    p.add_argument(
+        "--drop-path",
+        type=float,
+        default=0.1,
+        help="ConvNeXt stochastic depth rate (max, grows linearly over the blocks)",
+    )
     p.add_argument(
         "--pos-enc",
         default="sine",
@@ -427,7 +439,7 @@ def worker(rank, world_size, args, port):
     if is_main:
         extra = f" (coord weight {args.coord_weight})" if args.loss == "kl" else ""
         print(
-            f"model {args.model} ({args.pos_enc})  loss {args.loss}{extra}  decoder {decoder}  stride {args.stride}"
+            f"model {args.model} ({args.backbone}, {args.pos_enc})  loss {args.loss}{extra}  decoder {decoder}  stride {args.stride}"
         )
 
     # model
@@ -555,6 +567,8 @@ def main():
         saved.setdefault("pretrained", not saved.get("no_pretrained", False))
         saved.setdefault("model", "restransfpn")  # runs saved before --model existed
         saved.setdefault("pos_enc", "sine")
+        saved.setdefault("backbone", "resnet50")
+        saved.setdefault("drop_path", 0.1)
         saved.setdefault("amp", "off" if saved.get("no_amp") else "auto")
         saved.setdefault("clip_grad", 1.0)
         saved.setdefault("max_bad_steps", 50)
