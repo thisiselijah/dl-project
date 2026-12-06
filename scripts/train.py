@@ -1,4 +1,6 @@
-"""Train ResTransFPN (ResNet50 -> Tiny Transformer -> FPN -> HeatmapHead) on MTDDH.
+"""Train a heatmap keypoint model on MTDDH (default: ResTransUNet,
+ResNet50 -> Tiny Transformer -> U-Net decoder -> HeatmapHead; --model restransfpn for the
+FPN variant, --model unet for a plain U-Net from scratch).
 
 Multi-GPU (DDP) is the default: `--gpus 2` spawns one process per GPU. With fewer
 GPUs available it falls back to what exists (1 GPU / MPS / CPU, single process).
@@ -52,11 +54,11 @@ from dl_project.augment import TrainAugment
 from dl_project.codec import Codec
 from dl_project.data import MTDDH_Dataset
 from dl_project.losses import KeypointLoss
-from dl_project.models.res_trans_fpn import ResTransFPN
+from dl_project.models import MODELS, build_model
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="Train ResTransFPN on MTDDH")
+    p = argparse.ArgumentParser(description="Train a keypoint model on MTDDH")
     # data
     p.add_argument(
         "--data-dir", default="data", help="folder with {train,val,test}/images"
@@ -80,7 +82,12 @@ def parse_args():
     p.add_argument("--aug-gamma", type=float, default=0.2, help="gamma in 1 +/- this")
     p.add_argument("--aug-gain", type=float, default=0.2, help="gain in 1 +/- this")
     # codec
-    p.add_argument("--stride", type=int, default=4)
+    p.add_argument(
+        "--stride",
+        type=int,
+        default=4,
+        help="heatmap stride = model output stride (restransunet: 1, 2 or 4)",
+    )
     p.add_argument("--sigma", type=float, default=2.0)
     p.add_argument(
         "--loss",
@@ -95,6 +102,7 @@ def parse_args():
         help="kl only: weight of the L1 coordinate loss (heatmap pixels)",
     )
     # model
+    p.add_argument("--model", default="restransunet", choices=MODELS)
     p.add_argument("--tf-dim", type=int, default=256)
     p.add_argument("--tf-depth", type=int, default=3)
     p.add_argument("--tf-heads", type=int, default=8)
@@ -207,10 +215,16 @@ def build_scheduler(optimizer, args, iters_per_epoch):
 class ActivationMonitor:
     """Keeps the max |output| of each top-level module, to locate where NaN/inf start."""
 
-    def __init__(self, model, names=("backbone", "transformer", "fpn", "head")):
+    def __init__(
+        self, model, names=("backbone", "transformer", "fpn", "decoder", "head")
+    ):
         self.stats = {}
         for name in names:
-            getattr(model, name).register_forward_hook(self._hook(name))
+            module = getattr(model, name, None)
+            if isinstance(module, torch.nn.ModuleList):
+                module = module[-1]  # output of the last decoder stage
+            if module is not None:
+                module.register_forward_hook(self._hook(name))
 
     def _hook(self, name):
         def fn(module, inputs, output):
@@ -406,15 +420,12 @@ def worker(rank, world_size, args, port):
     criterion = KeypointLoss(args.loss, args.coord_weight, args.stride)
     if is_main:
         extra = f" (coord weight {args.coord_weight})" if args.loss == "kl" else ""
-        print(f"loss {args.loss}{extra}  decoder {decoder}")
+        print(
+            f"model {args.model}  loss {args.loss}{extra}  decoder {decoder}  stride {args.stride}"
+        )
 
     # model
-    model = ResTransFPN(
-        pretrained=args.pretrained and ckpt is None,
-        tf_dim=args.tf_dim,
-        tf_depth=args.tf_depth,
-        tf_heads=args.tf_heads,
-    )
+    model = build_model(vars(args), pretrained=args.pretrained and ckpt is None)
     if ckpt is not None:
         model.load_state_dict(ckpt["model"])
     model = model.to(device)
@@ -536,6 +547,7 @@ def main():
         # restore the run's settings; keep runtime options from the command line
         saved = torch.load(args.resume, map_location="cpu", weights_only=False)["args"]
         saved.setdefault("pretrained", not saved.get("no_pretrained", False))
+        saved.setdefault("model", "restransfpn")  # runs saved before --model existed
         saved.setdefault("amp", "off" if saved.get("no_amp") else "auto")
         saved.setdefault("clip_grad", 1.0)
         saved.setdefault("max_bad_steps", 50)

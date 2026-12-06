@@ -1,4 +1,4 @@
-"""Draw ResTransFPN predictions on the original images, like Ultralytics' val_batch*_pred.jpg.
+"""Draw model predictions on the original images, like Ultralytics' val_batch*_pred.jpg.
 
 Reads the per-keypoint CSV written by `evaluate.py --save-csv` and writes two grids:
     <prefix>_grid.jpg   the first N images (sorted by name), a typical sample
@@ -67,7 +67,7 @@ def draw_legend(d, x, y, font):
     r = 9
     for color, text, kind in (
         (GT_COLOR, "GT (ground truth)", "circle"),
-        (PRED_COLOR, "Pred (ResTransFPN)", "circle"),
+        (PRED_COLOR, "Pred (model)", "circle"),
         (LINK_COLOR, "error (GT -> Pred)", "line"),
     ):
         cy = y + LEGEND_H // 2

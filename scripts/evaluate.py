@@ -1,4 +1,4 @@
-"""Evaluate a trained ResTransFPN checkpoint on the MTDDH dataset (Pose mAP50-95, NME, PCK@0.05).
+"""Evaluate a trained keypoint-model checkpoint on the MTDDH dataset (Pose mAP50-95, NME, PCK@0.05).
 
 Usage (from the repo root):
     uv run python scripts/evaluate.py --weights runs/fused/<name>/best.pt --split test
@@ -28,7 +28,7 @@ from dl_project.codec import Codec
 from dl_project.data import MTDDH_Dataset
 from dl_project.losses import KeypointLoss
 from dl_project.metrics import nme, pck05
-from dl_project.models.res_trans_fpn import ResTransFPN
+from dl_project.models import build_model
 from dl_project.pose_map import pose_map
 
 # keypoint order produced by MTDDH_Dataset (image-left first within each class)
@@ -164,12 +164,7 @@ def compute_metrics(res):
 def load_model(weights, device):
     ckpt = torch.load(weights, map_location="cpu", weights_only=False)
     cfg = ckpt.get("args", {})
-    model = ResTransFPN(
-        pretrained=False,
-        tf_dim=cfg.get("tf_dim", 256),
-        tf_depth=cfg.get("tf_depth", 3),
-        tf_heads=cfg.get("tf_heads", 8),
-    )
+    model = build_model(cfg)  # model type and stride come from the checkpoint
     model.load_state_dict(ckpt["model"])
     return model.to(device), cfg
 
@@ -202,7 +197,7 @@ def print_metrics(m, title=""):
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="Evaluate ResTransFPN on MTDDH")
+    p = argparse.ArgumentParser(description="Evaluate a keypoint model on MTDDH")
     p.add_argument("--weights", required=True, help="checkpoint saved by train.py")
     p.add_argument(
         "--data-dir", default="data", help="folder with {train,val,test}/images"
@@ -238,7 +233,9 @@ def main():
     criterion = KeypointLoss(
         loss_kind, cfg.get("coord_weight", 0.1), cfg.get("stride", 4)
     )
-    print(f"loss {loss_kind}  decoder {decoder}")
+    print(
+        f"model {cfg.get('model', 'restransfpn')}  loss {loss_kind}  decoder {decoder}"
+    )
     ds = MTDDH_Dataset(Path(args.data_dir) / args.split / "images", size=size)
     loader = DataLoader(
         ds, batch_size=args.batch, shuffle=False, num_workers=args.workers
