@@ -47,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from evaluate import autocast, compute_metrics, pick_device, predict
 
+from dl_project.augment import TrainAugment
 from dl_project.codec import Codec
 from dl_project.data import MTDDH_Dataset
 from dl_project.models.fused_net import FusedNet
@@ -62,6 +63,20 @@ def parse_args():
     p.add_argument(
         "--limit", type=int, default=None, help="use only N train/val images"
     )
+    # augmentation (training split only; no horizontal flip)
+    p.add_argument(
+        "--augment",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="random rotation/scale/translation + gamma/gain on the train split",
+    )
+    p.add_argument("--aug-rotate", type=float, default=10.0, help="max degrees")
+    p.add_argument("--aug-scale", type=float, default=0.15, help="zoom in 1 +/- this")
+    p.add_argument(
+        "--aug-translate", type=float, default=0.05, help="max shift, fraction of size"
+    )
+    p.add_argument("--aug-gamma", type=float, default=0.2, help="gamma in 1 +/- this")
+    p.add_argument("--aug-gain", type=float, default=0.2, help="gain in 1 +/- this")
     # codec
     p.add_argument("--stride", type=int, default=4)
     p.add_argument("--sigma", type=float, default=2.0)
@@ -325,7 +340,20 @@ def worker(rank, world_size, args, port):
     per_gpu_batch = args.batch // world_size
     size = tuple(args.size)
     data_dir = Path(args.data_dir)
-    train_ds = MTDDH_Dataset(data_dir / "train" / "images", size=size)
+    augment = (
+        TrainAugment(
+            rotate=args.aug_rotate,
+            scale=args.aug_scale,
+            translate=args.aug_translate,
+            gamma=args.aug_gamma,
+            gain=args.aug_gain,
+        )
+        if args.augment
+        else None
+    )
+    train_ds = MTDDH_Dataset(
+        data_dir / "train" / "images", size=size, transform=augment
+    )
     val_ds = MTDDH_Dataset(data_dir / "val" / "images", size=size)
     if args.limit:
         train_ds = Subset(train_ds, range(min(args.limit, len(train_ds))))
@@ -358,7 +386,8 @@ def worker(rank, world_size, args, port):
     if is_main:
         print(
             f"train {len(train_ds)}  val {len(val_ds)}  "
-            f"batch {args.batch} ({per_gpu_batch}/GPU)  iters/epoch {len(train_loader)}"
+            f"batch {args.batch} ({per_gpu_batch}/GPU)  iters/epoch {len(train_loader)}  "
+            f"augment {'on' if args.augment else 'off'}"
         )
 
     codec = Codec(input_size=size, stride=args.stride, sigma=args.sigma)
@@ -488,6 +517,16 @@ def main():
         saved.setdefault("amp", "off" if saved.get("no_amp") else "auto")
         saved.setdefault("clip_grad", 1.0)
         saved.setdefault("max_bad_steps", 50)
+        # runs saved before augmentation existed keep training without it
+        for k, v in {
+            "augment": False,
+            "aug_rotate": 10.0,
+            "aug_scale": 0.15,
+            "aug_translate": 0.05,
+            "aug_gamma": 0.2,
+            "aug_gain": 0.2,
+        }.items():
+            saved.setdefault(k, v)  # fmt: skip
         runtime = {k: getattr(args, k) for k in ("gpus", "workers", "device", "resume")}
         args = argparse.Namespace(**{**saved, **runtime})
 

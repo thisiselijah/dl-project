@@ -19,10 +19,13 @@ class MTDDH_Dataset(Dataset):
     """
 
     def __init__(self, img_dir, size=(1024, 768), transform=None) -> None:
+        """transform: optional callable (canvas uint8 (H, W), kpts (8, 2)) ->
+        (canvas float32 in [0, 1], kpts), applied after letterbox (e.g. TrainAugment)."""
         self.paths = sorted(
             list(Path(img_dir).glob("*.jpg")) + list(Path(img_dir).glob("*.png"))
         )
         self.size = size
+        self.transform = transform
 
     def __len__(self):
         return len(self.paths)
@@ -60,7 +63,13 @@ class MTDDH_Dataset(Dataset):
 
         kpts_in = kpts8 * scale + np.array([pad_x, pad_y])
 
-        image = torch.from_numpy(canvas).float().div(255).unsqueeze(0).repeat(3, 1, 1)
+        if self.transform is not None:
+            # meta (scale, pad, kpts_orig) still describes the un-augmented letterbox
+            canvas, kpts_in = self.transform(canvas, kpts_in)
+            image = torch.from_numpy(np.ascontiguousarray(canvas, dtype=np.float32))
+        else:
+            image = torch.from_numpy(canvas).float().div(255)
+        image = image.unsqueeze(0).repeat(3, 1, 1)
         kpts_t = torch.from_numpy(kpts_in).float()
 
         return {
