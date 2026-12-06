@@ -34,6 +34,24 @@ def normalize_intensity(img, mode):
     raise ValueError(f"unknown intensity mode {mode!r}, choose from {INTENSITY_MODES}")
 
 
+def load_ordered_gt(path, H, W):
+    """GT of one image in the fixed keypoint order used everywhere:
+    the 2 pelvis objects, then the 2 femur objects, each pair sorted left to right
+    (by box cx), 2 keypoints per object.
+    -> kpts (8, 2) original pixels, vis (8,), boxes (4, 4) cxcywh original pixels
+    """
+    gt = load_gt(path, H=H, W=W)
+    assert gt is not None, f"no label for {path}"
+    cls, box, kpts, vis = gt
+
+    order = []
+    for c in (0, 1):
+        idx = np.where(cls == c)[0]  # indices of objects whose class is c
+        idx = idx[np.argsort(box[idx, 0])]  # sort them by box cx (left to right)
+        order.extend(idx)
+    return kpts[order].reshape(8, 2), vis[order].reshape(8), box[order]
+
+
 class MTDDH_Dataset(Dataset):
     """
     TODO: This is for the training with my model
@@ -60,22 +78,7 @@ class MTDDH_Dataset(Dataset):
         path = self.paths[index]
         img = Image.open(path).convert("L")
         W, H = img.size
-        gt = load_gt(path, H=H, W=W)
-        assert gt is not None
-
-        cls, box, kpts, vis = gt
-
-        order = []
-        for c in (0, 1):
-            idx = np.where(cls == c)[0]  # indices of objects whose class is c
-            idx = idx[
-                np.argsort(box[idx, 0])
-            ]  # sort them by box cx (left to right in the image)
-            order.extend(idx)
-
-        kpts8 = kpts[order].reshape(8, 2)
-        vis = vis[order].reshape(8)
-        boxes = box[order]
+        kpts8, vis, boxes = load_ordered_gt(path, H, W)
 
         tw, th = self.size
         scale = min(tw / W, th / H)
