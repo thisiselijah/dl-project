@@ -1,5 +1,5 @@
 """
-Pose mAP50-95 (OKS-based), following Ultralytics' PoseValidator so FusedNet and YOLO
+Pose mAP50-95 (OKS-based), following Ultralytics' PoseValidator so ResTransFPN and YOLO
 are scored the same way (ultralytics 8.4: utils/metrics.py kpt_iou / ap_per_class /
 compute_ap, engine/validator.py match_predictions).
 

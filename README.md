@@ -62,7 +62,7 @@ MyDrive/
    └─ runs/                         ← created automatically by training, no need to make it
 ```
 
-## 自建模型：FusedNet
+## 自建模型：ResTransFPN
 
 架構：ResNet50 → Tiny Transformer（C5）→ FPN → HeatmapHead，輸出 8 張 heatmap。
 

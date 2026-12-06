@@ -1,4 +1,4 @@
-"""Train FusedNet (ResNet50 -> Tiny Transformer -> FPN -> HeatmapHead) on MTDDH.
+"""Train ResTransFPN (ResNet50 -> Tiny Transformer -> FPN -> HeatmapHead) on MTDDH.
 
 Multi-GPU (DDP) is the default: `--gpus 2` spawns one process per GPU. With fewer
 GPUs available it falls back to what exists (1 GPU / MPS / CPU, single process).
@@ -52,11 +52,11 @@ from dl_project.augment import TrainAugment
 from dl_project.codec import Codec
 from dl_project.data import MTDDH_Dataset
 from dl_project.losses import KeypointLoss
-from dl_project.models.fused_net import FusedNet
+from dl_project.models.res_trans_fpn import ResTransFPN
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="Train FusedNet on MTDDH")
+    p = argparse.ArgumentParser(description="Train ResTransFPN on MTDDH")
     # data
     p.add_argument(
         "--data-dir", default="data", help="folder with {train,val,test}/images"
@@ -409,7 +409,7 @@ def worker(rank, world_size, args, port):
         print(f"loss {args.loss}{extra}  decoder {decoder}")
 
     # model
-    model = FusedNet(
+    model = ResTransFPN(
         pretrained=args.pretrained and ckpt is None,
         tf_dim=args.tf_dim,
         tf_depth=args.tf_depth,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-shot setup + train + evaluate for FusedNet on a Linux GPU machine.
+# One-shot setup + train + evaluate for ResTransFPN on a Linux GPU machine.
 #
 # Target environment: Python 3.11 with PyTorch 2.3.0 already installed (CUDA 11.x).
 # The script reuses that system PyTorch (a venv with --system-site-packages) and only

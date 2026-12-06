@@ -1,5 +1,5 @@
 """
-FusedNet: ResNet50 -> Tiny Transformer (on C5) -> FPN -> HeatmapHead.
+ResTransFPN: ResNet50 -> Tiny Transformer (on C5) -> FPN -> HeatmapHead.
 
 Input : (B, 3, H, W) image in [0, 1] (ImageNet normalization is done inside forward)
 Output: (B, num_kpts, H/4, W/4) heatmaps
@@ -65,7 +65,7 @@ class TinyTransformer(nn.Module):
         return tokens.transpose(1, 2).reshape(B, C, h, w)
 
 
-class FusedNet(nn.Module):
+class ResTransFPN(nn.Module):
     def __init__(
         self,
         num_kpts=8,
@@ -101,7 +101,7 @@ class FusedNet(nn.Module):
 
 
 if __name__ == "__main__":
-    model = FusedNet(pretrained=False).eval()
+    model = ResTransFPN(pretrained=False).eval()
     n = sum(p.numel() for p in model.parameters()) / 1e6
     print(f"params: {n:.2f} M")
     with torch.no_grad():

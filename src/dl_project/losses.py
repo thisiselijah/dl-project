@@ -1,5 +1,5 @@
 """
-Heatmap losses for FusedNet.
+Heatmap losses for ResTransFPN.
 
     mse : weighted per-pixel MSE against the Gaussian target (SimpleBaseline / HRNet)
     kl  : the head outputs logits; softmax over the H*W pixels of each keypoint gives a

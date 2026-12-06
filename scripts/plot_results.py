@@ -1,4 +1,4 @@
-"""Plot FusedNet training curves from results.csv, in the style of Ultralytics' results.png.
+"""Plot ResTransFPN training curves from results.csv, in the style of Ultralytics' results.png.
 
 Usage (from the repo root):
     uv run python scripts/plot_results.py runs/fused/<name>/results.csv
