@@ -15,6 +15,9 @@ Usage (from the repo root):
     # full run
     python scripts/train_refine.py --stage1 runs/fused/<stage1>/best.pt --name refine_<stage1>
 
+    # SAR head instead of the heatmap head (evaluate.py picks it up from the checkpoint)
+    python scripts/train_refine.py --stage1 ... --head sar --name refine_sar_<stage1>
+
     # evaluate stage 1 + refiner on test
     python scripts/evaluate.py --weights runs/fused/<stage1>/best.pt --refiner runs/fused/refine_<stage1>/best.pt
 """
@@ -77,7 +80,25 @@ def parse_args():
         default=True,
         help="mirror patches, swapping the left/right keypoint channel",
     )
-    # loss
+    # head and loss
+    p.add_argument(
+        "--head",
+        default="heatmap",
+        choices=["heatmap", "sar"],
+        help="heatmap: KL + soft-argmax; sar: per-cell confidence + offset (CVPR 2024)",
+    )
+    p.add_argument(
+        "--sar-scale", type=float, default=16.0,
+        help="sar only: distance decay per patch side (larger = stricter)",
+    )  # fmt: skip
+    p.add_argument(
+        "--sar-aux", type=float, default=1.0, help="sar only: auxiliary heatmap loss weight"
+    )
+    p.add_argument(
+        "--init",
+        default=None,
+        help="start from another refiner's best.pt, all weights but the output layer",
+    )
     p.add_argument("--sigma", type=float, default=2.0, help="target sigma, heatmap px")
     p.add_argument("--coord-weight", type=float, default=0.1)
     p.add_argument(
@@ -189,7 +210,16 @@ def main():
         drop_last=len(train_ds) > args.batch, pin_memory=device.type == "cuda",
         persistent_workers=args.workers > 0,
     )  # fmt: skip
-    model = build_refiner(vars(args), pretrained=args.pretrained).to(device)
+    model = build_refiner(vars(args), pretrained=args.pretrained and not args.init)
+    if args.init:
+        state = torch.load(args.init, map_location="cpu", weights_only=False)["model"]
+        state = {k: v for k, v in state.items() if not k.startswith("head.out.")}
+        missing, unexpected = model.load_state_dict(state, strict=False)
+        assert set(missing) == {"head.out.weight", "head.out.bias"} and not unexpected, (
+            missing, unexpected,
+        )  # fmt: skip
+        print(f"init from {args.init} (new output layer)")
+    model = model.to(device)
     optimizer = build_optimizer(model, args)
     scheduler = build_scheduler(optimizer, args, len(train_loader))
     scaler = make_grad_scaler(use_amp and amp_dtype == torch.float16)
@@ -200,7 +230,7 @@ def main():
         f"val {len(val_ds)}  device {device}  amp {str(amp_dtype)[6:] if use_amp else 'off'}"
     )
     print(
-        f"refiner {n_par:.1f} M params  patch {args.patch} px = {args.window:g} input px "
+        f"refiner {n_par:.1f} M params  head {args.head}  patch {args.patch} px = {args.window:g} input px "
         f"({args.patch / args.window:.2f}x)  jitter {args.jitter:g}  mix {args.mix:g}  "
         f"intensity {args.intensity}"
     )

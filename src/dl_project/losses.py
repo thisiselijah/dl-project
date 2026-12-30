@@ -12,6 +12,7 @@ Everything is computed in fp32, whatever the autocast dtype of the model.
 """
 
 import torch
+import torch.nn.functional as F
 
 EPS = 1e-12
 
@@ -51,6 +52,50 @@ def kl_coord_loss(logits, target, weight, kpts_hm, coord_weight=0.1):
 
     n = weight.sum().clamp_min(1.0)
     return ((kl + coord_weight * l1) * weight).sum() / n
+
+
+def _sar_votes(out):
+    """SARHead output (N, 4, H, W) -> log p (N, H*W), voted coords (N, H*W, 2) as
+    fractions of the map side. p = sigmoid(conf) normalized to sum to 1 over the cells."""
+    N, _, H, W = out.shape
+    out = out.float()
+    log_conf = F.logsigmoid(out[:, 0].flatten(1))
+    log_p = log_conf - log_conf.logsumexp(-1, keepdim=True)
+    ys, xs = torch.meshgrid(
+        torch.arange(H, device=out.device) / H,
+        torch.arange(W, device=out.device) / W,
+        indexing="ij",
+    )
+    cells = torch.stack([xs, ys], dim=-1).view(1, H * W, 2)
+    return log_p, cells - out[:, 1:3].flatten(2).transpose(1, 2)
+
+
+def sar_decode(out):
+    """SARHead output (N, 4, H, W) -> coords (N, 2) in heatmap pixels: the vote of the most
+    confident cell (not an average, so two candidate locations are never blended)."""
+    log_p, votes = _sar_votes(out)
+    best = votes[torch.arange(len(out), device=out.device), log_p.argmax(-1)]
+    return best * best.new_tensor([out.shape[-1], out.shape[-2]])
+
+
+def sar_loss(out, target, weight, kpts_hm, scale=16.0, aux_weight=1.0):
+    """-log sum_i p_i * exp(-scale * |vote_i - GT|_1)  +  aux_weight * KL(heatmap).
+
+    out (N, 4, H, W); target (N, H, W) Gaussian; weight (N,); kpts_hm (N, 2) GT in heatmap
+    pixels. scale is per map side: 16 on a 32-cell map means a decay length of 2 cells.
+    """
+    H, W = out.shape[-2:]
+    log_p, votes = _sar_votes(out)
+    gt = kpts_hm.float() / kpts_hm.new_tensor([W, H])
+    l1 = (votes - gt[:, None]).abs().sum(-1)
+    nll = -(log_p - scale * l1).logsumexp(-1)  # (N,)
+    loss = (nll * weight).sum() / weight.sum().clamp_min(1.0)
+    if aux_weight:
+        aux = kl_coord_loss(
+            out[:, 3:4], target[:, None], weight[:, None], kpts_hm[:, None], 0.0
+        )
+        loss = loss + aux_weight * aux
+    return loss
 
 
 class KeypointLoss:

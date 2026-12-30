@@ -30,7 +30,7 @@ from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 
 from .data import INTENSITY_MODES, load_ordered_gt, normalize_intensity
-from .losses import kl_coord_loss, soft_argmax
+from .losses import kl_coord_loss, sar_decode, sar_loss, soft_argmax
 
 # keypoint index after a horizontal mirror (left <-> right, same type)
 FLIP_PERM = np.array([2, 3, 0, 1, 6, 7, 4, 5])
@@ -182,28 +182,34 @@ class RefineDataset(Dataset):
 def patch_loss_and_coords(model, batch, device, sigma=2.0, coord_weight=0.1):
     """Forward the patches of a batch -> (loss, coords (B, 8, 2) in patch px).
 
-    Only the channel of each patch's own keypoint (kidx) is used.
+    Only the channel of each patch's own keypoint (kidx) is used. The loss and decoding
+    follow the model's head; coord_weight only applies to the heatmap head.
     """
     patches = batch["patch"].to(device, non_blocking=True).flatten(0, 1)
     kidx = batch["kidx"].to(device).flatten()
     target = batch["target"].to(device).flatten(0, 1)
     weight = batch["weight"].to(device).flatten()
 
-    logits = model(patches)  # (N, 8, h, w)
-    logits = logits[torch.arange(len(kidx), device=device), kidx][:, None]  # (N,1,h,w)
+    out = model(patches)  # (N, 8, h, w), or (N, 8, 4, h, w) for the SAR head
+    out = out[torch.arange(len(kidx), device=device), kidx]
     stride = model.stride if hasattr(model, "stride") else model.module.stride
-    h, w = logits.shape[-2:]
+    h, w = out.shape[-2:]
     t = target / stride  # heatmap px, same convention as Codec.encode
     xs = torch.arange(w, device=device, dtype=torch.float32).view(1, 1, w)
     ys = torch.arange(h, device=device, dtype=torch.float32).view(1, h, 1)
     hm = torch.exp(
         -((xs - t[:, 0, None, None]) ** 2 + (ys - t[:, 1, None, None]) ** 2)
         / (2 * sigma**2)
-    )[:, None]  # (N, 1, h, w)
-    loss = kl_coord_loss(logits, hm, weight[:, None], t[:, None], coord_weight)
-    coords, _ = soft_argmax(logits)
+    )  # (N, h, w)
+    if model.head_type == "sar":
+        loss = sar_loss(out, hm, weight, t, model.sar_scale, model.sar_aux)
+        coords = sar_decode(out)
+    else:
+        logits = out[:, None]  # (N, 1, h, w)
+        loss = kl_coord_loss(logits, hm[:, None], weight[:, None], t[:, None], coord_weight)
+        coords = soft_argmax(logits)[0][:, 0]
     B = batch["patch"].shape[0]
-    return loss, (coords[:, 0] * stride).view(B, 8, 2)
+    return loss, (coords * stride).view(B, 8, 2)
 
 
 @torch.no_grad()
@@ -273,7 +279,12 @@ def refine_predictions(res, model, img_dir, device, cfg, iters=1, mix=None, **kw
 def build_refiner(cfg, pretrained=False):
     from .models.refiner import PatchRefiner
 
-    return PatchRefiner(pretrained=pretrained)
+    return PatchRefiner(
+        pretrained=pretrained,
+        head=cfg.get("head", "heatmap"),  # checkpoints saved before --head existed
+        sar_scale=cfg.get("sar_scale", 16.0),
+        sar_aux=cfg.get("sar_aux", 1.0),
+    )
 
 
 if __name__ == "__main__":
