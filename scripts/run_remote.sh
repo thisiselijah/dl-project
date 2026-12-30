@@ -34,7 +34,7 @@
 #   EPOCHS          (default: 100)
 #   BATCH           global batch size            (default: 8)
 #   WORKERS         dataloader workers per GPU   (default: 4)
-#   PRETRAINED      1 = ImageNet ResNet50 weights, 0 = random init (default: 1)
+#   PRETRAINED      1 = ImageNet backbone weights, 0 = random init (default: 1)
 #   TRAIN_ARGS      extra arguments for scripts/train.py, e.g. "--lr 3e-4 --sigma 3"
 #   SKIP_TRAIN      1 = only evaluate an existing best.pt
 #   GDRIVE_TOKEN    rclone OAuth token JSON (from `rclone authorize "drive"` on your own
@@ -188,8 +188,10 @@ step "5/8 pretrained weights"
 if [ "$PRETRAINED" = "1" ]; then
     "$PY" -c "from torchvision.models import resnet50, ResNet50_Weights; \
 resnet50(weights=ResNet50_Weights.IMAGENET1K_V2); print('ResNet50 ImageNet weights cached')"
-    # a ConvNeXt backbone in TRAIN_ARGS: download it once here, not from both DDP ranks
+    # stage-1 backbone (convnext_t unless TRAIN_ARGS picks another): download it once here,
+    # not from both DDP ranks
     CNX=$(printf '%s' "$TRAIN_ARGS" | grep -oE 'convnext_[tsb]' | head -1 || true)
+    case "$TRAIN_ARGS" in *--backbone*|*restrans*|*"--model unet"*) ;; *) CNX="${CNX:-convnext_t}" ;; esac
     if [ -n "$CNX" ]; then
         PYTHONPATH=src "$PY" -c "from dl_project.models.convnext import ConvNeXtBackbone; \
 ConvNeXtBackbone('$CNX', pretrained=True); print('$CNX ImageNet weights cached')"

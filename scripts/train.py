@@ -1,6 +1,6 @@
-"""Train a heatmap keypoint model on MTDDH (default: ResTransUNet,
-ResNet50 -> Tiny Transformer -> U-Net decoder -> HeatmapHead; --model restransfpn for the
-FPN variant, --model unet for a plain U-Net from scratch).
+"""Train a heatmap keypoint model on MTDDH (default: ConvNeXtTransUNet,
+ConvNeXt-T -> Tiny Transformer -> U-Net decoder -> HeatmapHead; --model restransunet for the
+ResNet50 version, --model restransfpn for the FPN variant, --model unet for a plain U-Net from scratch).
 
 Multi-GPU (DDP) is the default: `--gpus 2` spawns one process per GPU. With fewer
 GPUs available it falls back to what exists (1 GPU / MPS / CPU, single process).
@@ -54,7 +54,7 @@ from dl_project.augment import TrainAugment
 from dl_project.codec import Codec
 from dl_project.data import INTENSITY_MODES, MTDDH_Dataset
 from dl_project.losses import KeypointLoss
-from dl_project.models import BACKBONES, MODELS, build_model
+from dl_project.models import BACKBONES, DEFAULT_BACKBONE, MODELS, build_model
 
 
 def parse_args():
@@ -92,7 +92,7 @@ def parse_args():
         "--stride",
         type=int,
         default=4,
-        help="heatmap stride = model output stride (restransunet / restransfpn: 4)",
+        help="heatmap stride = model output stride (all but unet: 4)",
     )
     p.add_argument("--sigma", type=float, default=2.0)
     p.add_argument(
@@ -108,12 +108,13 @@ def parse_args():
         help="kl only: weight of the L1 coordinate loss (heatmap pixels)",
     )
     # model
-    p.add_argument("--model", default="restransunet", choices=MODELS)
+    p.add_argument("--model", default="convnexttransunet", choices=MODELS)
     p.add_argument(
         "--backbone",
-        default="resnet50",
+        default=None,
         choices=BACKBONES,
-        help="encoder of restransunet / restransfpn (ImageNet weights with --pretrained)",
+        help="encoder (default: convnext_t for convnexttransunet, resnet50 for restransunet / "
+        "restransfpn); ImageNet weights with --pretrained",
     )
     p.add_argument(
         "--drop-path",
@@ -128,7 +129,7 @@ def parse_args():
         "--pretrained",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="init ResNet50 with ImageNet weights (--no-pretrained: random init)",
+        help="init the backbone with ImageNet weights (--no-pretrained: random init)",
     )
     # optimization
     p.add_argument("--epochs", type=int, default=100)
@@ -138,7 +139,7 @@ def parse_args():
         "--backbone-lr-mult",
         type=float,
         default=None,
-        help="lr x this for ResNet50 (default: 0.1 if pretrained, else 1.0)",
+        help="lr x this for the backbone (default: 0.1 if pretrained, else 1.0)",
     )
     p.add_argument("--weight-decay", type=float, default=1e-4)
     p.add_argument("--warmup-epochs", type=int, default=3)
@@ -166,7 +167,9 @@ def parse_args():
     p.add_argument("--project", default="runs/fused", help="output root")
     p.add_argument("--name", default="exp", help="run name under --project")
     p.add_argument("--resume", default=None, help="path to last.pt")
-    return p.parse_args()
+    args = p.parse_args()
+    args.backbone = args.backbone or DEFAULT_BACKBONE.get(args.model)
+    return args
 
 
 # ----------------------

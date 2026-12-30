@@ -136,7 +136,7 @@ uv run python scripts/plot_preds.py preds.csv --data-dir data                   
 
 ### 兩階段：先粗後細（patch refiner）
 
-第 1 階段（ResTransUNet）在整張縮小的影像上找出 8 個點的大概位置；第 2 階段
+第 1 階段（ConvNeXtTransUNet）在整張縮小的影像上找出 8 個點的大概位置；第 2 階段
 （`models/refiner.py`）在每個點附近，從**原圖**裁一塊 128×128 的小區塊（約 2.3 倍的解析度），
 重新預測一次。計算量只花在 8 個點附近。細節見 `src/dl_project/refine.py`。
 

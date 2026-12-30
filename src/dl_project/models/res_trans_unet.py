@@ -1,5 +1,5 @@
 """
-ResTransUNet: ResNet50 (or ConvNeXt) -> Tiny Transformer (on C5) -> U-Net decoder -> HeatmapHead.
+ResTransUNet: ResNet50 -> Tiny Transformer (on C5) -> U-Net decoder -> HeatmapHead.
 
 Same encoder as ResTransFPN (ImageNet ResNet50 + Transformer on C5); the FPN (1x1 laterals
 added together, one 3x3 conv) is replaced by a U-Net decoder: at every scale, upsample x2,
@@ -12,8 +12,8 @@ Output: (B, num_kpts, H/4, W/4) heatmaps
 import torch
 from torch import nn
 
-from .backbone import build_backbone
 from .heatmap import HeatmapHead
+from .resnet50 import ResNet50
 from .transformer import TinyTransformer
 from .u_net import Up
 
@@ -29,11 +29,9 @@ class ResTransUNet(nn.Module):
         tf_dim=256,
         tf_depth=3,
         tf_heads=8,
-        backbone="resnet50",
-        drop_path=0.1,
     ):
         super().__init__()
-        self.backbone = build_backbone(backbone, pretrained, drop_path)
+        self.backbone = ResNet50(pretrained=pretrained)
         c2_ch, c3_ch, c4_ch, c5_ch = self.backbone.out_channels
         self.transformer = TinyTransformer(
             in_ch=c5_ch, dim=tf_dim, depth=tf_depth, heads=tf_heads
