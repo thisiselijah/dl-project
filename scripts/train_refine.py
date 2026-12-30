@@ -18,6 +18,10 @@ Usage (from the repo root):
     # SAR head instead of the heatmap head (evaluate.py picks it up from the checkpoint)
     python scripts/train_refine.py --stage1 ... --head sar --name refine_sar_<stage1>
 
+    # PyramidRefiner: several scales, attention between the keypoints, iterations
+    python scripts/train_refine.py --stage1 ... --refiner pyramid --name pyr_<stage1>
+    #   ablations: --levels 1, --no-point-attn, --iters 1
+
     # evaluate stage 1 + refiner on test
     python scripts/evaluate.py --weights runs/fused/<stage1>/best.pt --refiner runs/fused/refine_<stage1>/best.pt
 """
@@ -27,6 +31,7 @@ import csv
 import math
 import sys
 import time
+from functools import partial
 from pathlib import Path
 
 import torch
@@ -42,6 +47,7 @@ from train import make_grad_scaler
 from dl_project.codec import Codec
 from dl_project.data import INTENSITY_MODES, MTDDH_Dataset
 from dl_project.losses import KeypointLoss
+from dl_project.pyramid import PyramidDataset, pyramid_step
 from dl_project.refine import (
     RefineDataset,
     build_refiner,
@@ -80,6 +86,19 @@ def parse_args():
         default=True,
         help="mirror patches, swapping the left/right keypoint channel",
     )
+    # model
+    p.add_argument(
+        "--refiner",
+        default="patch",
+        choices=["patch", "pyramid"],
+        help="patch: PatchRefiner; pyramid: PyramidRefiner (heatmap head only)",
+    )
+    p.add_argument("--levels", type=int, default=3, help="pyramid only: 1 to 3 scales")
+    p.add_argument(
+        "--point-attn", action=argparse.BooleanOptionalAction, default=True,
+        help="pyramid only: attention between the 8 keypoints",
+    )  # fmt: skip
+    p.add_argument("--iters", type=int, default=3, help="pyramid only: refinement steps")
     # head and loss
     p.add_argument(
         "--head",
@@ -125,7 +144,10 @@ def parse_args():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--project", default="runs/fused")
     p.add_argument("--name", default="refine")
-    return p.parse_args()
+    args = p.parse_args()
+    if args.refiner == "pyramid" and (args.head != "heatmap" or args.init):
+        p.error("--refiner pyramid does not support --head sar or --init")
+    return args
 
 
 def build_optimizer(model, args):
@@ -199,7 +221,9 @@ def main():
         torch.cuda.empty_cache()
 
     # ---- refiner ---------------------------------------------------------------
-    train_ds = RefineDataset(
+    pyramid = args.refiner == "pyramid"
+    dataset = partial(PyramidDataset, levels=args.levels) if pyramid else RefineDataset
+    train_ds = dataset(
         data_dir / "train" / "images", tuple(args.size), args.intensity, args.window,
         args.patch, jitter=args.jitter, max_offset=args.max_offset,
         augment=args.augment, rotate=args.aug_rotate, zoom=args.aug_zoom,
@@ -230,7 +254,7 @@ def main():
         f"val {len(val_ds)}  device {device}  amp {str(amp_dtype)[6:] if use_amp else 'off'}"
     )
     print(
-        f"refiner {n_par:.1f} M params  head {args.head}  patch {args.patch} px = {args.window:g} input px "
+        f"refiner {args.refiner} {n_par:.1f} M params  head {args.head}  patch {args.patch} px = {args.window:g} input px "
         f"({args.patch / args.window:.2f}x)  jitter {args.jitter:g}  mix {args.mix:g}  "
         f"intensity {args.intensity}"
     )
@@ -243,7 +267,8 @@ def main():
     with open(log_path, "w", newline="") as f:
         csv.writer(f).writerow(
             ["epoch", "lr", "train_loss", "skipped", "val_loss", "val_nme",
-             "val_pck05", "time_s", "val_map50_95"]
+             "val_pck05", "time_s", "val_map50_95", "val_nme_refined",
+             "val_pck05_refined"]
         )  # fmt: skip
 
     best = (-1.0, float("inf"))  # (val PCK, -) higher PCK, then lower NME
@@ -257,12 +282,19 @@ def main():
             leave=False,
             ncols=100,
         ):
-            with amp_ctx():
-                loss, _ = patch_loss_and_coords(
-                    model, batch, device, args.sigma, args.coord_weight
-                )
             optimizer.zero_grad(set_to_none=True)
-            scaler.scale(loss).backward()
+            if pyramid:
+                loss, _ = pyramid_step(
+                    model, batch, device, args.patch, args.window, args.iters, args.sigma,
+                    args.coord_weight, amp_ctx=amp_ctx,
+                    backward=lambda x: scaler.scale(x).backward(),
+                )  # fmt: skip
+            else:
+                with amp_ctx():
+                    loss, _ = patch_loss_and_coords(
+                        model, batch, device, args.sigma, args.coord_weight
+                    )
+                scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             scaler.step(optimizer)
@@ -276,6 +308,7 @@ def main():
             amp_ctx=amp_ctx, workers=args.workers,
         )  # fmt: skip
         m = compute_metrics(res)
+        only = compute_metrics({**res, "pred": res["pred_refined"]})
         dt = time.time() - t0
         lr = max(g["lr"] for g in optimizer.param_groups)
         is_best = (m["pck05"], -m["nme"]) > (best[0], -best[1])
@@ -289,13 +322,15 @@ def main():
         tqdm.write(
             f"epoch {epoch + 1:3d}/{args.epochs}  lr {lr:.2e}  train {tot / max(n, 1):.3e}  "
             f"val {m['loss']:.3e}  NME {m['nme']:.4f}  PCK {m['pck05']:.4f}  "
-            f"(stage 1 {m1['nme']:.4f} / {m1['pck05']:.4f})  {dt:.0f}s"
+            f"(refined only {only['nme']:.4f} / {only['pck05']:.4f}, "
+            f"stage 1 {m1['nme']:.4f} / {m1['pck05']:.4f})  {dt:.0f}s"
             f"{'  *best*' if is_best else ''}"
         )
         with open(log_path, "a", newline="") as f:
             csv.writer(f).writerow(
                 [epoch + 1, f"{lr:.3e}", f"{tot / max(n, 1):.4e}", 0, f"{m['loss']:.4e}",
-                 f"{m['nme']:.5f}", f"{m['pck05']:.5f}", f"{dt:.1f}", f"{m['map50_95']:.5f}"]
+                 f"{m['nme']:.5f}", f"{m['pck05']:.5f}", f"{dt:.1f}", f"{m['map50_95']:.5f}",
+                 f"{only['nme']:.5f}", f"{only['pck05']:.5f}"]
             )  # fmt: skip
 
     print(

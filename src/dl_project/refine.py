@@ -21,6 +21,7 @@ predictions. A horizontally flipped patch shows the mirrored keypoint, so its ta
 channel is swapped left <-> right (FLIP_PERM), as in flip TTA.
 """
 
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -265,18 +266,30 @@ def refine_predictions(res, model, img_dir, device, cfg, iters=1, mix=None, **kw
     names = [Path(p).name for p in res["paths"]]
     centers = dict(zip(names, res["pred"]))
     loss = res["loss"]
+    run = refine
+    if cfg.get("refiner", "patch") == "pyramid":
+        from .pyramid import refine_pyramid
+
+        run = partial(refine_pyramid, inner_iters=cfg["iters"])
     for _ in range(iters):
-        centers, loss = refine(
+        centers, loss = run(
             model, img_dir, centers, device, size=tuple(cfg["size"]),
             intensity=cfg["intensity"], window=cfg["window"], patch=cfg["patch"], **kw,
         )  # fmt: skip
     out = dict(res)
-    out["pred"] = (1 - mix) * res["pred"] + mix * np.stack([centers[n] for n in names])
+    out["pred_refined"] = np.stack([centers[n] for n in names])  # without stage 1
+    out["pred"] = (1 - mix) * res["pred"] + mix * out["pred_refined"]
     out["loss"] = loss
     return out
 
 
 def build_refiner(cfg, pretrained=False):
+    if cfg.get("refiner", "patch") == "pyramid":
+        from .models.pyramid_refiner import PyramidRefiner
+
+        return PyramidRefiner(
+            levels=cfg["levels"], point_attn=cfg["point_attn"], pretrained=pretrained
+        )
     from .models.refiner import PatchRefiner
 
     return PatchRefiner(

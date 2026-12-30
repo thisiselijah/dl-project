@@ -289,6 +289,11 @@ def main():
             ref_cfg, iters=args.refine_iters, flip=args.refine_flip, mix=args.refine_mix,
             workers=args.workers, amp_ctx=lambda: autocast(device, True, torch.bfloat16),
         )  # fmt: skip
+        only = compute_metrics({**res, "pred": res["pred_refined"]})
+        print(
+            f"refined only: NME {only['nme']:.4f}  PCK@0.05 {only['pck05']:.4f}  "
+            f"mAP50-95 {only['map50_95']:.4f}"
+        )
         m = compute_metrics(res)
     print_metrics(m, f"{args.split} ({len(ds)} images, {len(ds) * 8} keypoints)")
 
